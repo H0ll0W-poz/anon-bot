@@ -666,16 +666,17 @@ async def report_reason_handler(callback: CallbackQuery):
             return
 
         try:
-            await connection.execute(
+            report_id = await connection.fetchval(
                 """
                 INSERT INTO reports (
-                message_id,
-                reporter_id,
-                reported_user_id,
-                reason
-            )
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT (message_id, reporter_id) DO NOTHING
+                    message_id,
+                    reporter_id,
+                    reported_user_id,
+                    reason
+                )
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (message_id, reporter_id) DO NOTHING
+                RETURNING id
                 """,
                 message_id,
                 reporter_id,
