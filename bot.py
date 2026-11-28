@@ -1605,7 +1605,7 @@ async def profile_handler(message: Message):
     async with db_pool.acquire() as connection:
         profile = await connection.fetchrow(
             """
-            SELECT username, registered_at, ref_code, warnings, banned_until
+            SELECT username, registered_at, ref_code, warnings, banned_until, profile_color
             FROM users
             WHERE telegram_id = $1
             """,
@@ -1675,8 +1675,21 @@ async def profile_handler(message: Message):
 
     referral_count = stats["referrals"]
 
+    profile_color = profile["profile_color"] or "default"
+
+    color_icons = {
+        "blue": "🔵",
+        "purple": "🟣",
+        "green": "🟢",
+        "red": "🔴",
+        "gold": "🟡",
+        "default": "⚪"
+    }
+
+    color_icon = color_icons.get(profile_color, "⚪")
+
     if stats["is_premium"] or referral_count >= 15:
-        membership_status = "💎 Статус аккаунта: Premium"
+        membership_status = f"{color_icon} Статус аккаунта: Premium"
     elif referral_count >= 5:
         membership_status = "🟢 Статус аккаунта: Активный"
     else:
