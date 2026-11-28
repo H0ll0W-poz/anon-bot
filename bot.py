@@ -1435,6 +1435,87 @@ async def edit_profile_bio(callback: CallbackQuery, state: FSMContext):
     )
     await callback.answer()
 
+@dp.callback_query(lambda callback: callback.data == "choose_badge_color")
+async def choose_badge_color(callback: CallbackQuery):
+    async with db_pool.acquire() as connection:
+        is_premium = await connection.fetchval(
+            "SELECT is_premium FROM users WHERE telegram_id = $1",
+            callback.from_user.id
+        )
+
+        referrals = await connection.fetchval("""
+            SELECT COUNT(*)
+            FROM users
+            WHERE referred_by = $1
+            AND referral_counted = TRUE
+        """, callback.from_user.id)
+
+    if not is_premium and referrals < 15:
+        await callback.answer(
+            "🔒 Настройка цвета значка доступна Premium!",
+            show_alert=True
+        )
+        return
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔵 Синий", callback_data="set_badge_blue")],
+        [InlineKeyboardButton(text="🟣 Фиолетовый", callback_data="set_badge_purple")],
+        [InlineKeyboardButton(text="🟢 Зелёный", callback_data="set_badge_green")],
+        [InlineKeyboardButton(text="🔴 Красный", callback_data="set_badge_red")],
+        [InlineKeyboardButton(text="🟡 Золотой", callback_data="set_badge_gold")],
+        [InlineKeyboardButton(text="⚪ Стандартный", callback_data="set_badge_default")]
+    ])
+
+    await callback.message.answer(
+        "🏅 Выбери цвет значка:",
+        reply_markup=keyboard
+    )
+    await callback.answer()
+
+@dp.callback_query(lambda callback: callback.data.startswith("set_badge_"))
+async def set_badge_color(callback: CallbackQuery):
+    color = callback.data.replace("set_badge_", "")
+
+    allowed_colors = [
+        "blue", "purple", "green",
+        "red", "gold", "default"
+    ]
+
+    if color not in allowed_colors:
+        await callback.answer("Неизвестный цвет!", show_alert=True)
+        return
+
+    async with db_pool.acquire() as connection:
+        is_premium = await connection.fetchval(
+            "SELECT is_premium FROM users WHERE telegram_id = $1",
+            callback.from_user.id
+        )
+
+        referrals = await connection.fetchval("""
+            SELECT COUNT(*)
+            FROM users
+            WHERE referred_by = $1
+            AND referral_counted = TRUE
+        """, callback.from_user.id)
+
+        if not is_premium and referrals < 15:
+            await callback.answer(
+                "🔒 Настройка цвета значка доступна Premium!",
+                show_alert=True
+            )
+            return
+
+        await connection.execute("""
+            UPDATE users
+            SET badge_color = $1
+            WHERE telegram_id = $2
+        """, color, callback.from_user.id)
+
+    await callback.answer("Цвет значка сохранён! 🏅")
+    await callback.message.edit_text(
+        f"✅ Цвет значка изменён: {color.title()}"
+    )
+
 @dp.message(SendMessageState.waiting_for_bio)
 async def save_profile_bio(message: Message, state: FSMContext):
     if not message.text:
@@ -1562,6 +1643,12 @@ async def settings_handler(message: Message):
                 text="📝 Персональная подпись",
                 callback_data="edit_profile_bio"
             )
+            [
+                InlineKeyboardButton(
+                    text="🏅 Цвет значка",
+                    callback_data="choose_badge_color"
+                )
+            ],
         ],
         [
             InlineKeyboardButton(
@@ -1767,7 +1854,7 @@ async def profile_handler(message: Message):
     async with db_pool.acquire() as connection:
         profile = await connection.fetchrow(
             """
-            SELECT username, registered_at, ref_code, warnings, banned_until, profile_color, profile_style, profile_bio
+            SELECT username, registered_at, ref_code, warnings, banned_until, profile_color, profile_style, profile_bio, badge_color
             FROM users
             WHERE telegram_id = $1
             """,
@@ -1849,6 +1936,18 @@ async def profile_handler(message: Message):
     }
 
     color_icon = color_icons.get(profile_color, "⚪")
+    badge_color = profile["badge_color"] or "default"
+
+    badge_icons = {
+        "blue": "🔵",
+        "purple": "🟣",
+        "green": "🟢",
+        "red": "🔴",
+        "gold": "🟡",
+        "default": "⚪"
+    }
+
+    badge_icon = badge_icons.get(badge_color, "⚪")
     profile_style = profile["profile_style"] or "dark"
 
     style_designs = {
@@ -1875,7 +1974,7 @@ async def profile_handler(message: Message):
     )
 
     if stats["is_premium"] or referral_count >= 15:
-        membership_status = f"{color_icon} Статус аккаунта: Premium"
+        membership_status = f"{badge_icon} Статус аккаунта: Premium"
     elif referral_count >= 5:
         membership_status = "🟢 Статус аккаунта: Активный"
     else:
