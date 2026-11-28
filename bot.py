@@ -1321,10 +1321,10 @@ async def choose_profile_color(callback: CallbackQuery):
             AND referral_counted = TRUE
         """, callback.from_user.id)
 
-    is_premium = await connection.fetchval(
-        "SELECT is_premium FROM users WHERE telegram_id = $1",
-        callback.from_user.id
-    )
+        is_premium = await connection.fetchval(
+            "SELECT is_premium FROM users WHERE telegram_id = $1",
+            callback.from_user.id
+        )
 
     if referrals < 5 and not is_premium:
         await callback.answer(
