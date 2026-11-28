@@ -52,6 +52,7 @@ class SendMessageState(StatesGroup):
     waiting_for_text = State()
     waiting_for_reply = State()
     waiting_for_username = State()
+    waiting_for_bio = State()
 
 
 # Главное меню
@@ -1404,6 +1405,63 @@ async def choose_profile_style(callback: CallbackQuery):
     )
     await callback.answer()
 
+@dp.callback_query(lambda callback: callback.data == "edit_profile_bio")
+async def edit_profile_bio(callback: CallbackQuery, state: FSMContext):
+    async with db_pool.acquire() as connection:
+        is_premium = await connection.fetchval(
+            "SELECT is_premium FROM users WHERE telegram_id = $1",
+            callback.from_user.id
+        )
+
+        referrals = await connection.fetchval("""
+            SELECT COUNT(*)
+            FROM users
+            WHERE referred_by = $1
+            AND referral_counted = TRUE
+        """, callback.from_user.id)
+
+    if not is_premium and referrals < 15:
+        await callback.answer(
+            "🔒 Персональная подпись доступна Premium!",
+            show_alert=True
+        )
+        return
+
+    await state.set_state(SendMessageState.waiting_for_bio)
+
+    await callback.message.answer(
+        "📝 Напиши свою персональную подпись.\n\n"
+        "Максимум 80 символов."
+    )
+    await callback.answer()
+
+@dp.message(SendMessageState.waiting_for_bio)
+async def save_profile_bio(message: Message, state: FSMContext):
+    if not message.text:
+        await message.answer("Отправь текстовую подпись.")
+        return
+
+    bio = message.text.strip()
+
+    if len(bio) > 80:
+        await message.answer(
+            "❌ Подпись слишком длинная. Максимум 80 символов."
+        )
+        return
+
+    async with db_pool.acquire() as connection:
+        await connection.execute("""
+            UPDATE users
+            SET profile_bio = $1
+            WHERE telegram_id = $2
+        """, bio, message.from_user.id)
+
+    await state.clear()
+
+    await message.answer(
+        "✅ Персональная подпись успешно сохранена!"
+    )
+
 # Сохранение стиля профиля
 @dp.callback_query(lambda callback: callback.data.startswith("set_style_"))
 async def set_profile_style(callback: CallbackQuery):
@@ -1499,6 +1557,12 @@ async def set_profile_color(callback: CallbackQuery):
 @dp.message(lambda message: message.text == "⚙️ Настройки")
 async def settings_handler(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="📝 Персональная подпись",
+                callback_data="edit_profile_bio"
+            )
+        ],
         [
             InlineKeyboardButton(
                 text="✨ Стиль профиля",
@@ -1703,7 +1767,7 @@ async def profile_handler(message: Message):
     async with db_pool.acquire() as connection:
         profile = await connection.fetchrow(
             """
-            SELECT username, registered_at, ref_code, warnings, banned_until, profile_color, profile_style
+            SELECT username, registered_at, ref_code, warnings, banned_until, profile_color, profile_style, profile_bio
             FROM users
             WHERE telegram_id = $1
             """,
@@ -1846,9 +1910,18 @@ async def profile_handler(message: Message):
         f"https://t.me/{bot_username}?start={profile['ref_code']}"
     )
 
+    profile_bio = profile["profile_bio"]
+
+    bio_display = (
+        f"📝 {profile_bio}\n"
+        if profile_bio
+        else ""
+    )
+
     await message.answer(
         f"{design['header']}\n"
-        f"{design['separator']}\n\n"
+        f"{design['separator']}\n"
+        f"{bio_display}\n"
         f"📅 Дата регистрации: {registered_at}\n"
         f"{account_status}\n"
         f"{design['badge']} {membership_status}\n"
