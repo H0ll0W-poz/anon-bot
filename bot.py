@@ -244,6 +244,26 @@ async def receive_anonymous_message(
         )
         return
 
+    # Проверка массовой рассылки
+    async with db_pool.acquire() as connection:
+        sent_count = await connection.fetchval(
+            """
+            SELECT COUNT(DISTINCT recipient_id)
+            FROM message_rate_limits
+            WHERE sender_id = $1
+              AND sent_at > NOW() - INTERVAL '1 minute'
+            """,
+            sender_id
+        )
+
+    if sent_count >= 5:
+        await message.answer(
+            "🚫 Ты достиг лимита отправки: "
+            "не более 5 сообщений в минуту. "
+            "Попробуй немного позже."
+        )
+        return
+
     # Проверка предупреждений и временной блокировки
     async with db_pool.acquire() as connection:
         is_banned = await connection.fetchval(
@@ -367,6 +387,17 @@ async def receive_anonymous_message(
                 WHERE telegram_id = $1
                 """,
                 sender_id
+            )
+            await connection.execute(
+                """
+                INSERT INTO message_rate_limits (
+                    sender_id,
+                    recipient_id
+                )
+                VALUES ($1, $2)
+                """,
+                sender_id,
+                recipient_id
             )
 
         await message.answer(
