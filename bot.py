@@ -214,6 +214,29 @@ async def receive_anonymous_message(
     sender_id = message.from_user.id
     referrer_id = data.get("referrer_id")
 
+    # Проверка предупреждений и временной блокировки
+    async with db_pool.acquire() as connection:
+        is_banned = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM users
+                WHERE telegram_id = $1
+                  AND banned_until > NOW()
+            )
+            """,
+            sender_id
+        )
+
+    if is_banned:
+        await state.clear()
+        await message.answer(
+            "🚫 Твой аккаунт временно заблокирован "
+            "за нарушение правил ANON.",
+            reply_markup=main_menu
+        )
+        return
+
     # Проверка блокировки
     async with db_pool.acquire() as connection:
         is_blocked = await connection.fetchval(
@@ -780,7 +803,15 @@ async def resolve_report_handler(callback: CallbackQuery):
                     await connection.execute(
                         """
                         UPDATE users
-                        SET warnings = warnings + 1
+                        SET
+                            warnings = warnings + 1,
+                            banned_until = CASE
+                                WHEN warnings + 1 = 3
+                                    THEN NOW() + INTERVAL '24 hours'
+                                WHEN warnings + 1 >= 4
+                                    THEN NOW() + INTERVAL '7 days'
+                                ELSE banned_until
+                            END
                         WHERE telegram_id = $1
                         """,
                         reported_user_id
