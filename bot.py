@@ -471,7 +471,7 @@ async def open_dialog_handler(callback: CallbackQuery):
 
         messages = await connection.fetch(
             """
-            SELECT sender_id, text, created_at
+            SELECT id, sender_id, text, created_at
             FROM messages
             WHERE dialog_id = $1
             ORDER BY created_at ASC
@@ -526,14 +526,76 @@ async def open_dialog_handler(callback: CallbackQuery):
 
         if msg["sender_id"] == user_id:
             author = "Ты"
+            keyboard = None
         else:
             author = "Собеседник"
+
+            keyboard = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="🚩 Пожаловаться",
+                            callback_data=f"report_message:{msg['id']}"
+                        )
+                    ]
+                ]
+            )
 
         await callback.message.answer(
             f"{author}\n"
             f"🕒 {date}\n\n"
-            f"{msg['text']}"
+            f"{msg['text']}",
+            reply_markup=keyboard
         )
+
+# Выбор причины жалобы
+@dp.callback_query(
+    lambda callback: callback.data.startswith("report_message:")
+)
+async def report_message_handler(callback: CallbackQuery):
+    message_id = int(callback.data.split(":")[1])
+
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📢 Спам или реклама",
+                    callback_data=f"report_reason:{message_id}:spam"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="😡 Оскорбления или травля",
+                    callback_data=f"report_reason:{message_id}:harassment"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⚠️ Угрозы",
+                    callback_data=f"report_reason:{message_id}:threats"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🚫 Неприемлемое содержание",
+                    callback_data=f"report_reason:{message_id}:inappropriate"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="📝 Другое",
+                    callback_data=f"report_reason:{message_id}:other"
+                )
+            ]
+        ]
+    )
+
+    await callback.message.answer(
+        "🚩 Выбери причину жалобы:",
+        reply_markup=keyboard
+    )
+
+    await callback.answer()
 
 # Запрос подтверждения завершения диалога
 @dp.callback_query(lambda callback: callback.data.startswith("finish_dialog:"))
