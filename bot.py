@@ -1334,7 +1334,7 @@ async def profile_handler(message: Message):
     async with db_pool.acquire() as connection:
         profile = await connection.fetchrow(
             """
-            SELECT username, registered_at, ref_code
+            SELECT username, registered_at, ref_code, warnings
             FROM users
             WHERE telegram_id = $1
             """,
@@ -1393,7 +1393,8 @@ async def profile_handler(message: Message):
     await message.answer(
         "👤 Твой профиль ANON\n\n"
         f"Username: {username}\n"
-        f"📅 Дата регистрации: {registered_at}\n\n"
+        f"📅 Дата регистрации: {registered_at}\n"
+        f"⚠️ Предупреждения: {profile['warnings']}\n\n"
         "📊 Статистика:\n"
         f"📩 Получено сообщений: {stats['received_messages']}\n"
         f"💬 Активных диалогов: {stats['active_dialogs']}\n"
