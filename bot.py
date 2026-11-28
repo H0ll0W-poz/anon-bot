@@ -215,6 +215,35 @@ async def receive_anonymous_message(
     sender_id = message.from_user.id
     referrer_id = data.get("referrer_id")
 
+    # Проверка интервала между отправками
+    async with db_pool.acquire() as connection:
+        remaining_seconds = await connection.fetchval(
+            """
+            SELECT GREATEST(
+                0,
+                CEIL(
+                    EXTRACT(
+                        EPOCH FROM (
+                            last_message_sent_at
+                            + INTERVAL '10 seconds'
+                            - NOW()
+                        )
+                    )
+                )::INTEGER
+            )
+            FROM users
+            WHERE telegram_id = $1
+            """,
+            sender_id
+        )
+
+    if remaining_seconds and remaining_seconds > 0:
+        await message.answer(
+            f"⏳ Не торопись! Следующее сообщение можно отправить "
+            f"через {remaining_seconds} сек."
+        )
+        return
+
     # Проверка предупреждений и временной блокировки
     async with db_pool.acquire() as connection:
         is_banned = await connection.fetchval(
@@ -330,6 +359,14 @@ async def receive_anonymous_message(
                 WHERE id = $1
                 """,
                 message_id
+            )
+            await connection.execute(
+                """
+                UPDATE users
+                SET last_message_sent_at = NOW()
+                WHERE telegram_id = $1
+                """,
+                sender_id
             )
 
         await message.answer(
