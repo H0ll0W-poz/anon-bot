@@ -1310,10 +1310,99 @@ async def receive_dialog_reply(
 
     await state.clear()
 
+# Выбор цвета профиля
+@dp.callback_query(lambda callback: callback.data == "choose_profile_color")
+async def choose_profile_color(callback: CallbackQuery):
+    async with db_pool.acquire() as connection:
+        referrals = await connection.fetchval("""
+            SELECT COUNT(*)
+            FROM users
+            WHERE referred_by = $1
+            AND referral_counted = TRUE
+        """, callback.from_user.id)
+
+    if referrals < 5:
+        await callback.answer(
+            "🔒 Доступно с 5 рефералов!",
+            show_alert=True
+        )
+        return
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🔵 Синий", callback_data="set_color_blue"),
+            InlineKeyboardButton(text="🟣 Фиолетовый", callback_data="set_color_purple")
+        ],
+        [
+            InlineKeyboardButton(text="🟢 Зелёный", callback_data="set_color_green"),
+            InlineKeyboardButton(text="🔴 Красный", callback_data="set_color_red")
+        ],
+        [
+            InlineKeyboardButton(text="🟡 Золотой", callback_data="set_color_gold"),
+            InlineKeyboardButton(text="⚪ Стандартный", callback_data="set_color_default")
+        ]
+    ])
+
+    await callback.message.edit_text(
+        "🎨 Выбери цвет своего профиля:",
+        reply_markup=keyboard
+    )
+    await callback.answer()
+
+# Сохранение цвета профиля
+@dp.callback_query(lambda callback: callback.data.startswith("set_color_"))
+async def set_profile_color(callback: CallbackQuery):
+    color = callback.data.replace("set_color_", "")
+
+    allowed_colors = [
+        "blue",
+        "purple",
+        "green",
+        "red",
+        "gold",
+        "default"
+    ]
+
+    if color not in allowed_colors:
+        await callback.answer("Неизвестный цвет!", show_alert=True)
+        return
+
+    async with db_pool.acquire() as connection:
+        referrals = await connection.fetchval("""
+            SELECT COUNT(*)
+            FROM users
+            WHERE referred_by = $1
+            AND referral_counted = TRUE
+        """, callback.from_user.id)
+
+        if referrals < 5:
+            await callback.answer(
+                "🔒 Доступно с 5 рефералов!",
+                show_alert=True
+            )
+            return
+
+        await connection.execute("""
+            UPDATE users
+            SET profile_color = $1
+            WHERE telegram_id = $2
+        """, color, callback.from_user.id)
+
+    await callback.answer("Цвет профиля сохранён! 🎨")
+    await callback.message.edit_text(
+        f"✅ Цвет профиля изменён!\n\nВыбранный цвет: {color}"
+    )
+
 # Настройки
 @dp.message(lambda message: message.text == "⚙️ Настройки")
 async def settings_handler(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="🎨 Цвет профиля",
+                callback_data="choose_profile_color"
+            )
+        ],
         [
             InlineKeyboardButton(
                 text="🚫 Заблокированные пользователи",
