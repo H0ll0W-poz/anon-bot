@@ -669,13 +669,13 @@ async def report_reason_handler(callback: CallbackQuery):
             await connection.execute(
                 """
                 INSERT INTO reports (
-                    message_id,
-                    reporter_id,
-                    reported_user_id,
-                    reason
-                )
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (message_id, reporter_id) DO NOTHING
+                message_id,
+                reporter_id,
+                reported_user_id,
+                reason
+            )
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (message_id, reporter_id) DO NOTHING
                 """,
                 message_id,
                 reporter_id,
@@ -693,6 +693,29 @@ async def report_reason_handler(callback: CallbackQuery):
         "✅ Спасибо! Жалоба отправлена на рассмотрение."
     )
     try:
+        if report_id is None:
+            await callback.answer(
+                "Эта жалоба уже была отправлена ранее.",
+                show_alert=True
+            )
+            return
+
+        moderation_keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="✅ Принять жалобу",
+                        callback_data=f"resolve_report:{report_id}:accepted"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text="❌ Отклонить жалобу",
+                        callback_data=f"resolve_report:{report_id}:rejected"
+                    )
+                ]
+            ]
+        )
         await bot.send_message(
             ADMIN_ID,
             f"🚩 НОВАЯ ЖАЛОБА ANON\n\n"
@@ -701,10 +724,59 @@ async def report_reason_handler(callback: CallbackQuery):
             f"⚠️ На кого жалоба: {reported_user_id}\n"
             f"📌 Причина: {reason}\n"
             f"🕒 Дата сообщения: {message_date}\n\n"
-            f"💬 Текст сообщения:\n{message_text}"
+            f"💬 Текст сообщения:\n{message_text}",
+            reply_markup=moderation_keyboard
         )
     except Exception:
         logging.exception("Не удалось отправить уведомление о жалобе")
+
+# Рассмотрение жалобы
+@dp.callback_query(
+    lambda callback: callback.data.startswith("resolve_report:")
+)
+async def resolve_report_handler(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer(
+            "У тебя нет прав для этого действия.",
+            show_alert=True
+        )
+        return
+
+    _, report_id, status = callback.data.split(":")
+    report_id = int(report_id)
+
+    if status not in ("accepted", "rejected"):
+        await callback.answer("Неизвестное действие.", show_alert=True)
+        return
+
+    async with db_pool.acquire() as connection:
+        result = await connection.execute(
+            """
+            UPDATE reports
+            SET status = $1
+            WHERE id = $2
+              AND status = 'pending'
+            """,
+            status,
+            report_id
+        )
+
+    if result == "UPDATE 0":
+        await callback.answer(
+            "Жалоба уже рассмотрена или не найдена.",
+            show_alert=True
+        )
+        return
+
+    status_text = (
+        "✅ Жалоба принята"
+        if status == "accepted"
+        else "❌ Жалоба отклонена"
+    )
+
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.message.answer(status_text)
+    await callback.answer("Статус жалобы обновлён.")
 
 # Запрос подтверждения завершения диалога
 @dp.callback_query(lambda callback: callback.data.startswith("finish_dialog:"))
