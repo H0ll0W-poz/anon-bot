@@ -4,6 +4,7 @@ import logging
 import os
 import secrets
 import asyncpg
+from datetime import datetime
 
 from dotenv import load_dotenv
 from aiohttp import web
@@ -1365,7 +1366,7 @@ async def profile_handler(message: Message):
     async with db_pool.acquire() as connection:
         profile = await connection.fetchrow(
             """
-            SELECT username, registered_at, ref_code, warnings
+            SELECT username, registered_at, ref_code, warnings, banned_until
             FROM users
             WHERE telegram_id = $1
             """,
@@ -1417,6 +1418,16 @@ async def profile_handler(message: Message):
         else "Неизвестно"
     )
 
+    banned_until = profile["banned_until"]
+
+    if banned_until and banned_until > datetime.now(banned_until.tzinfo):
+        account_status = (
+            f"🔴 Заблокирован до: "
+            f"{banned_until.strftime('%d.%m.%Y %H:%M')}"
+        )
+    else:
+        account_status = "🟢 Статус: Активен"
+
     profile_link = (
         f"https://t.me/{bot_username}?start={profile['ref_code']}"
     )
@@ -1425,6 +1436,7 @@ async def profile_handler(message: Message):
         "👤 Твой профиль ANON\n\n"
         f"Username: {username}\n"
         f"📅 Дата регистрации: {registered_at}\n"
+        f"{account_status}\n"
         f"⚠️ Предупреждения: {profile['warnings']}\n\n"
         "📊 Статистика:\n"
         f"📩 Получено сообщений: {stats['received_messages']}\n"
