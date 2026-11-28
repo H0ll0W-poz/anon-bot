@@ -1622,11 +1622,17 @@ async def profile_handler(message: Message):
                     WHERE blocker_id = $1
                 ) AS blocked_users,
                 (
-                    SELECT COUNT(*)
-                    FROM users
-                    WHERE referred_by = $1
-                    AND referral_counted = TRUE
-                ) AS referrals
+                SELECT COUNT(*)
+                FROM users
+                WHERE referred_by = $1
+                AND referral_counted = TRUE
+            ) AS referrals,
+            
+            (
+                SELECT is_premium
+                FROM users
+                WHERE telegram_id = $1
+            ) AS is_premium
         """, user.id)
 
     if not profile:
@@ -1659,14 +1665,14 @@ async def profile_handler(message: Message):
 
     referral_count = stats["referrals"]
 
-    if referral_count >= 15:
+    if stats["is_premium"] or referral_count >= 15:
         membership_status = "💎 Статус аккаунта: Premium"
     elif referral_count >= 5:
         membership_status = "🟢 Статус аккаунта: Активный"
     else:
         membership_status = "⚪ Статус аккаунта: Обычный"
 
-    if referral_count >= 15:
+    if stats["is_premium"] or referral_count >= 15:
         membership_benefits = (
             "💎 Преимущества Premium:\n"
             "• Выбор цвета профиля\n"
