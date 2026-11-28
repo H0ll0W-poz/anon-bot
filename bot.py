@@ -51,12 +51,14 @@ dp = Dispatcher()
 class SendMessageState(StatesGroup):
     waiting_for_text = State()
     waiting_for_reply = State()
+    waiting_for_username = State()
 
 
 # Главное меню
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="✉️ Отправить сообщение")],
+        [KeyboardButton(text="🔎 Написать по username")],
         [KeyboardButton(text="💬 Мои диалоги")],
         [KeyboardButton(text="👤 Мой профиль")],
         [KeyboardButton(text="⚙️ Настройки")],
@@ -157,6 +159,76 @@ async def start_handler(
             reply_markup=main_menu
         )
 
+# Начало поиска пользователя по username
+@dp.message(lambda message: message.text == "🔎 Написать по username")
+async def begin_username_search(
+    message: Message,
+    state: FSMContext
+):
+    await state.set_state(SendMessageState.waiting_for_username)
+
+    await message.answer(
+        "🔎 Введи Telegram username пользователя.\n\n"
+        "Например: @username"
+    )
+
+# Поиск пользователя по username
+@dp.message(SendMessageState.waiting_for_username)
+async def receive_username(
+    message: Message,
+    state: FSMContext
+):
+    if not message.text:
+        await message.answer("Введи текстовый username.")
+        return
+
+    if message.text == "⬅️ Главное меню":
+        await state.clear()
+        await message.answer(
+            "Главное меню ANON.",
+            reply_markup=main_menu
+        )
+        return
+
+    username = message.text.strip().lstrip("@").lower()
+
+    if not username or len(username) > 32:
+        await message.answer("❌ Некорректный username. Попробуй ещё раз.")
+        return
+
+    async with db_pool.acquire() as connection:
+        recipient = await connection.fetchrow(
+            """
+            SELECT telegram_id, username
+            FROM users
+            WHERE LOWER(username) = $1
+            """,
+            username
+        )
+
+    if not recipient:
+        await message.answer(
+            "❌ Пользователь с таким username не найден в ANON."
+        )
+        return
+
+    if recipient["telegram_id"] == message.from_user.id:
+        await message.answer(
+            "Нельзя отправлять сообщения самому себе. Введи другой username."
+        )
+        return
+
+    await state.update_data(
+        recipient_id=recipient["telegram_id"],
+        referrer_id=None
+    )
+
+    await state.set_state(SendMessageState.waiting_for_text)
+
+    await message.answer(
+        "✅ Пользователь найден!\n\n"
+        "✍️ Теперь напиши анонимное сообщение:"
+    )
 
 # Начало написания анонимного сообщения
 @dp.message(lambda message: message.text == "✉️ Написать анонимно")
