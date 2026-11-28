@@ -621,10 +621,6 @@ async def report_reason_handler(callback: CallbackQuery):
         return
 
     reporter_id = callback.from_user.id
-    reporter_username = callback.from_user.username or "не указан"
-    reported_user_id = message["sender_id"]
-    message_text = message["text"]
-    message_date = message["created_at"].strftime("%d.%m.%Y %H:%M")
 
     async with db_pool.acquire() as connection:
         message = await connection.fetchrow(
@@ -639,6 +635,11 @@ async def report_reason_handler(callback: CallbackQuery):
         if not message:
             await callback.answer("Сообщение не найдено.", show_alert=True)
             return
+
+        reporter_username = callback.from_user.username or "не указан"
+        reported_user_id = message["sender_id"]
+        message_text = message["text"]
+        message_date = message["created_at"].strftime("%d.%m.%Y %H:%M")
 
         if message["sender_id"] == reporter_id:
             await callback.answer(
