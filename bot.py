@@ -27,6 +27,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
 
 load_dotenv()
+ADMIN_ID = 5079879936
 
 TOKEN = os.getenv("BOT_TOKEN")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
@@ -620,11 +621,15 @@ async def report_reason_handler(callback: CallbackQuery):
         return
 
     reporter_id = callback.from_user.id
+    reporter_username = callback.from_user.username or "не указан"
+    reported_user_id = message["sender_id"]
+    message_text = message["text"]
+    message_date = message["created_at"].strftime("%d.%m.%Y %H:%M")
 
     async with db_pool.acquire() as connection:
         message = await connection.fetchrow(
             """
-            SELECT sender_id, dialog_id
+            SELECT sender_id, dialog_id, text, created_at
             FROM messages
             WHERE id = $1
             """,
@@ -686,6 +691,19 @@ async def report_reason_handler(callback: CallbackQuery):
     await callback.message.answer(
         "✅ Спасибо! Жалоба отправлена на рассмотрение."
     )
+    try:
+        await bot.send_message(
+            ADMIN_ID,
+            f"🚩 НОВАЯ ЖАЛОБА ANON\n\n"
+            f"👤 Кто пожаловался: @{reporter_username}\n"
+            f"🆔 ID отправителя жалобы: {reporter_id}\n\n"
+            f"⚠️ На кого жалоба: {reported_user_id}\n"
+            f"📌 Причина: {reason}\n"
+            f"🕒 Дата сообщения: {message_date}\n\n"
+            f"💬 Текст сообщения:\n{message_text}"
+        )
+    except Exception:
+        logging.exception("Не удалось отправить уведомление о жалобе")
 
 # Запрос подтверждения завершения диалога
 @dp.callback_query(lambda callback: callback.data.startswith("finish_dialog:"))
