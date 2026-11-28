@@ -1643,12 +1643,12 @@ async def settings_handler(message: Message):
                 text="📝 Персональная подпись",
                 callback_data="edit_profile_bio"
             )
-            [
-                InlineKeyboardButton(
-                    text="🏅 Цвет значка",
-                    callback_data="choose_badge_color"
-                )
-            ],
+        ],
+        [
+            InlineKeyboardButton(
+                text="🏅 Цвет значка",
+                callback_data="choose_badge_color"
+            )
         ],
         [
             InlineKeyboardButton(
