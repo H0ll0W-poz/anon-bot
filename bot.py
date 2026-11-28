@@ -1568,6 +1568,15 @@ async def profile_handler(message: Message):
     else:
         account_status = "🟢 Статус: Активен"
 
+    referral_count = stats["referrals"]
+
+    if referral_count >= 15:
+        membership_status = "💎 Статус аккаунта: Premium"
+    elif referral_count >= 5:
+        membership_status = "🟢 Статус аккаунта: Активный"
+    else:
+        membership_status = "⚪ Статус аккаунта: Обычный"
+
     profile_link = (
         f"https://t.me/{bot_username}?start={profile['ref_code']}"
     )
@@ -1577,6 +1586,7 @@ async def profile_handler(message: Message):
         f"Username: {username}\n"
         f"📅 Дата регистрации: {registered_at}\n"
         f"{account_status}\n"
+        f"{membership_status}\n"
         f"⚠️ Предупреждения: {profile['warnings']}\n\n"
         "📊 Статистика:\n"
         f"📩 Получено сообщений: {stats['received_messages']}\n"
