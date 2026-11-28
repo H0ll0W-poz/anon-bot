@@ -1785,6 +1785,30 @@ async def profile_handler(message: Message):
     }
 
     color_icon = color_icons.get(profile_color, "⚪")
+    profile_style = profile["profile_style"] or "dark"
+
+    style_designs = {
+        "dark": {
+            "header": "🌑 ANON",
+            "separator": "━━━━━━━━━━━━━━",
+            "badge": "▪️"
+        },
+        "premium": {
+            "header": "💎 ANON PREMIUM",
+            "separator": "══════════════",
+            "badge": "◆"
+        },
+        "neon": {
+            "header": "✨ A N O N",
+            "separator": "✦ ━━━━━━━━━ ✦",
+            "badge": "⚡"
+        }
+    }
+
+    design = style_designs.get(
+        profile_style,
+        style_designs["dark"]
+    )
 
     if stats["is_premium"] or referral_count >= 15:
         membership_status = f"{color_icon} Статус аккаунта: Premium"
@@ -1823,11 +1847,12 @@ async def profile_handler(message: Message):
     )
 
     await message.answer(
-        "👤 Твой профиль ANON\n\n"
-        f"Username: {username}\n"
+        f"{design['header']}\n"
+        f"{design['separator']}\n\n"
         f"📅 Дата регистрации: {registered_at}\n"
         f"{account_status}\n"
-        f"{membership_status}\n"
+        f"{design['badge']} {membership_status}\n"
+        f"{design['separator']}\n"
         f"{membership_benefits}\n\n"
         f"⚠️ Предупреждения: {profile['warnings']}\n\n"
         "📊 Статистика:\n"
