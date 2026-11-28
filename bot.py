@@ -751,16 +751,40 @@ async def resolve_report_handler(callback: CallbackQuery):
         return
 
     async with db_pool.acquire() as connection:
-        result = await connection.execute(
-            """
-            UPDATE reports
-            SET status = $1
-            WHERE id = $2
-              AND status = 'pending'
-            """,
-            status,
-            report_id
-        )
+        async with connection.transaction():
+            reported_user_id = await connection.fetchval(
+                """
+                SELECT reported_user_id
+                FROM reports
+                WHERE id = $1
+                  AND status = 'pending'
+                """,
+                report_id
+            )
+
+            if reported_user_id is None:
+                result = "UPDATE 0"
+            else:
+                result = await connection.execute(
+                    """
+                    UPDATE reports
+                    SET status = $1
+                    WHERE id = $2
+                      AND status = 'pending'
+                    """,
+                    status,
+                    report_id
+                )
+
+                if status == "accepted":
+                    await connection.execute(
+                        """
+                        UPDATE users
+                        SET warnings = warnings + 1
+                        WHERE telegram_id = $1
+                        """,
+                        reported_user_id
+                    )
 
     if result == "UPDATE 0":
         await callback.answer(
