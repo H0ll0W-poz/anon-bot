@@ -1354,6 +1354,98 @@ async def choose_profile_color(callback: CallbackQuery):
     )
     await callback.answer()
 
+# Выбор стиля профиля
+@dp.callback_query(lambda callback: callback.data == "choose_profile_style")
+async def choose_profile_style(callback: CallbackQuery):
+    async with db_pool.acquire() as connection:
+        is_premium = await connection.fetchval(
+            "SELECT is_premium FROM users WHERE telegram_id = $1",
+            callback.from_user.id
+        )
+
+        referrals = await connection.fetchval("""
+            SELECT COUNT(*)
+            FROM users
+            WHERE referred_by = $1
+            AND referral_counted = TRUE
+        """, callback.from_user.id)
+
+    if not is_premium and referrals < 15:
+        await callback.answer(
+            "🔒 Стили профиля доступны Premium!",
+            show_alert=True
+        )
+        return
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="🌑 Dark",
+                callback_data="set_style_dark"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="💎 Premium",
+                callback_data="set_style_premium"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="✨ Neon",
+                callback_data="set_style_neon"
+            )
+        ]
+    ])
+
+    await callback.message.edit_text(
+        "🎨 Выбери стиль своего профиля:",
+        reply_markup=keyboard
+    )
+    await callback.answer()
+
+# Сохранение стиля профиля
+@dp.callback_query(lambda callback: callback.data.startswith("set_style_"))
+async def set_profile_style(callback: CallbackQuery):
+    style = callback.data.replace("set_style_", "")
+
+    allowed_styles = ["dark", "premium", "neon"]
+
+    if style not in allowed_styles:
+        await callback.answer("Неизвестный стиль!", show_alert=True)
+        return
+
+    async with db_pool.acquire() as connection:
+        is_premium = await connection.fetchval(
+            "SELECT is_premium FROM users WHERE telegram_id = $1",
+            callback.from_user.id
+        )
+
+        referrals = await connection.fetchval("""
+            SELECT COUNT(*)
+            FROM users
+            WHERE referred_by = $1
+            AND referral_counted = TRUE
+        """, callback.from_user.id)
+
+        if not is_premium and referrals < 15:
+            await callback.answer(
+                "🔒 Стили профиля доступны Premium!",
+                show_alert=True
+            )
+            return
+
+        await connection.execute("""
+            UPDATE users
+            SET profile_style = $1
+            WHERE telegram_id = $2
+        """, style, callback.from_user.id)
+
+    await callback.answer("Стиль профиля сохранён! ✨")
+    await callback.message.edit_text(
+        f"✅ Стиль профиля изменён!\n\nВыбранный стиль: {style.title()}"
+    )
+
 # Сохранение цвета профиля
 @dp.callback_query(lambda callback: callback.data.startswith("set_color_"))
 async def set_profile_color(callback: CallbackQuery):
@@ -1407,6 +1499,12 @@ async def set_profile_color(callback: CallbackQuery):
 @dp.message(lambda message: message.text == "⚙️ Настройки")
 async def settings_handler(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="✨ Стиль профиля",
+                callback_data="choose_profile_style"
+            )
+        ],
         [
             InlineKeyboardButton(
                 text="🎨 Цвет профиля",
@@ -1605,7 +1703,7 @@ async def profile_handler(message: Message):
     async with db_pool.acquire() as connection:
         profile = await connection.fetchrow(
             """
-            SELECT username, registered_at, ref_code, warnings, banned_until, profile_color
+            SELECT username, registered_at, ref_code, warnings, banned_until, profile_color, profile_style
             FROM users
             WHERE telegram_id = $1
             """,
