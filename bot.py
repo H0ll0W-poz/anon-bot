@@ -1577,6 +1577,31 @@ async def profile_handler(message: Message):
     else:
         membership_status = "⚪ Статус аккаунта: Обычный"
 
+    if referral_count >= 15:
+        membership_benefits = (
+            "💎 Преимущества Premium:\n"
+            "• Выбор цвета профиля\n"
+            "• Несколько стилей профиля\n"
+            "• Персональная подпись\n"
+            "• Настройка цвета значка\n"
+            "• Расширенная история сообщений\n"
+            "• Подробная статистика\n"
+            "• Дополнительные настройки приватности\n"
+            "• Неограниченная смена псевдонима"
+        )
+    elif referral_count >= 5:
+        membership_benefits = (
+            "🟢 Преимущества Активного:\n"
+            "• Зелёный значок в профиле\n"
+            "• Расширенная реферальная статистика\n"
+            "• Дополнительные цвета профиля"
+        )
+    else:
+        membership_benefits = (
+            "⚪ Обычный аккаунт\n"
+            "Приглашай друзей, чтобы открыть новые возможности!"
+        )
+
     profile_link = (
         f"https://t.me/{bot_username}?start={profile['ref_code']}"
     )
@@ -1587,6 +1612,7 @@ async def profile_handler(message: Message):
         f"📅 Дата регистрации: {registered_at}\n"
         f"{account_status}\n"
         f"{membership_status}\n"
+        f"{membership_benefits}\n\n"
         f"⚠️ Предупреждения: {profile['warnings']}\n\n"
         "📊 Статистика:\n"
         f"📩 Получено сообщений: {stats['received_messages']}\n"
