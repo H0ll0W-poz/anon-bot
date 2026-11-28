@@ -597,6 +597,96 @@ async def report_message_handler(callback: CallbackQuery):
 
     await callback.answer()
 
+# Сохранение жалобы
+@dp.callback_query(
+    lambda callback: callback.data.startswith("report_reason:")
+)
+async def report_reason_handler(callback: CallbackQuery):
+    _, message_id, reason_code = callback.data.split(":")
+    message_id = int(message_id)
+
+    reasons = {
+        "spam": "Спам или реклама",
+        "harassment": "Оскорбления или травля",
+        "threats": "Угрозы",
+        "inappropriate": "Неприемлемое содержание",
+        "other": "Другое"
+    }
+
+    reason = reasons.get(reason_code)
+
+    if not reason:
+        await callback.answer("Неизвестная причина.", show_alert=True)
+        return
+
+    reporter_id = callback.from_user.id
+
+    async with db_pool.acquire() as connection:
+        message = await connection.fetchrow(
+            """
+            SELECT sender_id, dialog_id
+            FROM messages
+            WHERE id = $1
+            """,
+            message_id
+        )
+
+        if not message:
+            await callback.answer("Сообщение не найдено.", show_alert=True)
+            return
+
+        if message["sender_id"] == reporter_id:
+            await callback.answer(
+                "Нельзя пожаловаться на своё сообщение.",
+                show_alert=True
+            )
+            return
+
+        participant = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM dialogs
+                WHERE id = $1
+                  AND (user1_id = $2 OR user2_id = $2)
+            )
+            """,
+            message["dialog_id"],
+            reporter_id
+        )
+
+        if not participant:
+            await callback.answer("Нет доступа к этой жалобе.", show_alert=True)
+            return
+
+        try:
+            await connection.execute(
+                """
+                INSERT INTO reports (
+                    message_id,
+                    reporter_id,
+                    reported_user_id,
+                    reason
+                )
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (message_id, reporter_id) DO NOTHING
+                """,
+                message_id,
+                reporter_id,
+                message["sender_id"],
+                reason
+            )
+        except Exception:
+            logging.exception("Ошибка сохранения жалобы")
+            await callback.answer("Не удалось отправить жалобу.", show_alert=True)
+            return
+
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await callback.answer("Жалоба отправлена!")
+    await callback.message.answer(
+        "✅ Спасибо! Жалоба отправлена на рассмотрение."
+    )
+
 # Запрос подтверждения завершения диалога
 @dp.callback_query(lambda callback: callback.data.startswith("finish_dialog:"))
 async def confirm_finish_dialog(callback: CallbackQuery):
