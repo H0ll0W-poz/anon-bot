@@ -47,27 +47,175 @@ bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
 
+
+async def award_alias_referral_reward(
+    sender_id: int,
+    message_id: int
+):
+    # Сначала сохраняем факт ожидающей награды отдельно.
+    # Если дальнейшее начисление упадёт, этот флаг останется.
+    async with db_pool.acquire() as connection:
+        await connection.execute(
+            """
+            UPDATE users AS invited
+            SET alias_referral_pending = TRUE
+            WHERE invited.telegram_id = $1
+              AND invited.referred_by IS NOT NULL
+              AND invited.alias_referral_rewarded = FALSE
+              AND (
+                  invited.alias_referral_pending = TRUE
+                  OR (
+                      EXISTS (
+                          SELECT 1
+                          FROM messages AS current_message
+                          WHERE current_message.id = $2
+                            AND current_message.sender_id = $1
+                            AND current_message.is_delivered = TRUE
+                            AND current_message.delivery_status = 'delivered'
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM messages AS previous_message
+                          WHERE previous_message.sender_id = $1
+                            AND previous_message.id != $2
+                            AND previous_message.is_delivered = TRUE
+                            AND previous_message.delivery_status = 'delivered'
+                      )
+                  )
+              )
+            """,
+            sender_id,
+            message_id
+        )
+
+    # Затем пытаемся начислить сохранённую награду.
+    async with db_pool.acquire() as connection:
+        async with connection.transaction():
+
+            invited = await connection.fetchrow(
+                """
+                SELECT referred_by, alias_referral_pending,
+                       alias_referral_rewarded
+                FROM users
+                WHERE telegram_id = $1
+                FOR UPDATE
+                """,
+                sender_id
+            )
+
+            if not invited:
+                return
+
+            referrer_id = invited["referred_by"]
+
+            if (
+                not referrer_id
+                or not invited["alias_referral_pending"]
+                or invited["alias_referral_rewarded"]
+            ):
+                return
+
+            reward_id = await connection.fetchval(
+                """
+                INSERT INTO wallet_transactions (
+                    telegram_id,
+                    item_type,
+                    amount,
+                    operation,
+                    payment_id,
+                    description
+                )
+                VALUES (
+                    $1,
+                    'alias_message',
+                    1,
+                    'referral_reward',
+                    $2,
+                    $3
+                )
+                ON CONFLICT (payment_id) DO NOTHING
+                RETURNING id
+                """,
+                referrer_id,
+                f"referral_alias_{sender_id}",
+                f"Реферальная награда за приглашённого {sender_id}"
+            )
+
+            if reward_id:
+                await connection.execute(
+                    """
+                    UPDATE users
+                    SET alias_messages_balance =
+                        alias_messages_balance + 1
+                    WHERE telegram_id = $1
+                    """,
+                    referrer_id
+                )
+
+            await connection.execute(
+                """
+                UPDATE users
+                SET alias_referral_rewarded = TRUE,
+                    alias_referral_pending = FALSE
+                WHERE telegram_id = $1
+                """,
+                sender_id
+            )
+
+async def retry_pending_alias_referrals():
+    async with db_pool.acquire() as connection:
+        pending_users = await connection.fetch(
+            """
+            SELECT telegram_id
+            FROM users
+            WHERE alias_referral_pending = TRUE
+              AND alias_referral_rewarded = FALSE
+            """
+        )
+
+    for user in pending_users:
+        try:
+            await award_alias_referral_reward(
+                sender_id=user["telegram_id"],
+                message_id=0
+            )
+        except Exception:
+            logging.exception(
+                "Ошибка повторного начисления реферальной награды "
+                "для пользователя %s",
+                user["telegram_id"]
+            )
+
 # Состояния
 class SendMessageState(StatesGroup):
     waiting_for_text = State()
     waiting_for_reply = State()
     waiting_for_username = State()
     waiting_for_bio = State()
+    waiting_for_alias = State()
+    waiting_for_alias_message = State()
+
 
 
 # Главное меню
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="✉️ Отправить сообщение")],
-        [KeyboardButton(text="🔎 Написать по username")],
-        [KeyboardButton(text="💬 Мои диалоги")],
-        [KeyboardButton(text="👤 Мой профиль")],
-        [KeyboardButton(text="👛 Мой кошелёк")],
-        [KeyboardButton(text="⚙️ Настройки")],
-        [KeyboardButton(text="❓ Помощь")],
+        [
+            KeyboardButton(text="✉️ Отправить сообщение"),
+            KeyboardButton(text="🎭 С псевдонимом"),
+        ],
+        [
+            KeyboardButton(text="💬 Мои диалоги"),
+            KeyboardButton(text="👤 Мой профиль"),
+        ],
+        [
+            KeyboardButton(text="👛 Мой кошелёк"),
+            KeyboardButton(text="⚙️ Настройки"),
+        ],
     ],
     resize_keyboard=True,
 )
+
 
 # Меню после перехода по ссылке
 anonymous_message_menu = ReplyKeyboardMarkup(
@@ -281,7 +429,528 @@ async def begin_anonymous_message(
     )
 
 
+# Начало отправки сообщения с псевдонимом
+@dp.message(lambda message: message.text == "🎭 С псевдонимом")
+async def begin_alias_message(
+    message: Message,
+    state: FSMContext
+):
+    data = await state.get_data()
 
+    if not data.get("recipient_id"):
+        await message.answer(
+            "Сначала перейди по персональной ссылке ANON."
+        )
+        return
+
+    async with db_pool.acquire() as connection:
+        balance = await connection.fetchval(
+            """
+            SELECT alias_messages_balance
+            FROM users
+            WHERE telegram_id = $1
+            """,
+            message.from_user.id
+        )
+
+    if not balance or balance < 1:
+        await message.answer(
+            "🎭 У тебя пока нет сообщений с псевдонимом.\n\n"
+            "Пополнить баланс можно в разделе «👛 Мой кошелёк»."
+        )
+        return
+
+    await state.set_state(
+        SendMessageState.waiting_for_alias
+    )
+
+    await message.answer(
+        "🎭 Введи псевдоним, от имени которого "
+        "будет отправлено сообщение:"
+    )
+
+
+# Получение псевдонима
+@dp.message(SendMessageState.waiting_for_alias)
+async def receive_alias(
+    message: Message,
+    state: FSMContext
+):
+    alias = (message.text or "").strip()
+
+    if not alias:
+        await message.answer("Введи текстовый псевдоним.")
+        return
+
+    if len(alias) > 30:
+        await message.answer(
+            "Псевдоним слишком длинный. Максимум — 30 символов."
+        )
+        return
+
+    await state.update_data(alias=alias)
+
+    await state.set_state(
+        SendMessageState.waiting_for_alias_message
+    )
+
+    await message.answer(
+        f"🎭 Псевдоним: {alias}\n\n"
+        "Теперь напиши текст сообщения:"
+    )
+
+
+# Получение текста сообщения с псевдонимом
+@dp.message(SendMessageState.waiting_for_alias_message)
+async def receive_alias_message(
+    message: Message,
+    state: FSMContext
+):
+    text = (message.text or "").strip()
+
+    if not text:
+        await message.answer(
+            "Сообщение не может быть пустым. Напиши текст."
+        )
+        return
+
+    if len(text) > 4000:
+        await message.answer(
+            "Сообщение слишком длинное. Максимум — 4000 символов."
+        )
+        return
+
+    data = await state.get_data()
+
+    alias = data.get("alias")
+    recipient_id = data.get("recipient_id")
+
+    if not alias or not recipient_id:
+        await state.clear()
+        await message.answer(
+            "Не удалось получить данные отправки. "
+            "Начни заново по персональной ссылке ANON."
+        )
+        return
+
+    await state.update_data(alias_message_text=text)
+
+
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Отправить",
+                    callback_data="confirm_alias_send"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="❌ Отмена",
+                    callback_data="cancel_alias_send"
+                )
+            ]
+        ]
+    )
+
+    await message.answer(
+        "📨 Предпросмотр сообщения:\n\n"
+        f"🎭 От: {alias}\n"
+        f"💬 {text}\n\n"
+        "Отправить это сообщение?",
+        reply_markup=keyboard
+    )
+
+
+# Отмена отправки сообщения с псевдонимом
+@dp.callback_query(lambda callback: callback.data == "cancel_alias_send")
+async def cancel_alias_send(
+    callback: CallbackQuery,
+    state: FSMContext
+):
+    await state.clear()
+
+    await callback.message.edit_text(
+        "❌ Отправка сообщения с псевдонимом отменена.\n"
+        "Баланс не изменён."
+    )
+
+    await callback.answer("Отменено")
+
+
+# Подтверждение отправки сообщения с псевдонимом
+@dp.callback_query(
+    lambda callback: callback.data == "confirm_alias_send"
+)
+async def confirm_alias_send(
+    callback: CallbackQuery,
+    state: FSMContext
+):
+    data = await state.get_data()
+
+    alias = data.get("alias")
+    alias_message_text = data.get("alias_message_text")
+    recipient_id = data.get("recipient_id")
+
+    if not alias or not alias_message_text or not recipient_id:
+        await callback.answer(
+            "Данные отправки потерялись. Начни заново.",
+            show_alert=True
+        )
+        return
+
+    if callback.from_user.id == recipient_id:
+        await callback.answer(
+            "Нельзя отправить сообщение самому себе.",
+            show_alert=True
+        )
+        return
+
+
+    sender_id = callback.from_user.id
+
+    async with db_pool.acquire() as connection:
+        is_banned = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM users
+                WHERE telegram_id = $1
+                  AND banned_until > NOW()
+            )
+            """,
+            sender_id
+        )
+
+    if is_banned:
+        await callback.answer(
+            "🚫 Твой аккаунт временно заблокирован "
+            "за нарушение правил ANON.",
+            show_alert=True
+        )
+        return
+
+    async with db_pool.acquire() as connection:
+        last_message_sent_at = await connection.fetchval(
+            """
+            SELECT last_message_sent_at
+            FROM users
+            WHERE telegram_id = $1
+            """,
+            sender_id
+        )
+
+    if last_message_sent_at:
+        seconds_passed = (
+            datetime.now(last_message_sent_at.tzinfo)
+            - last_message_sent_at
+        ).total_seconds()
+
+        if seconds_passed < 10:
+            await callback.answer(
+                f"⏳ Подожди ещё {int(10 - seconds_passed) + 1} сек.",
+                show_alert=True
+            )
+            return
+
+    async with db_pool.acquire() as connection:
+        recent_recipients = await connection.fetchval(
+            """
+            SELECT COUNT(DISTINCT recipient_id)
+            FROM message_rate_limits
+            WHERE sender_id = $1
+              AND created_at > NOW() - INTERVAL '1 minute'
+            """,
+            sender_id
+        )
+
+    if recent_recipients >= 5:
+        await callback.answer(
+            "🚫 Лимит отправки достигнут. "
+            "Попробуй снова через минуту.",
+            show_alert=True
+        )
+        return
+
+    async with db_pool.acquire() as connection:
+        is_blocked = await connection.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM user_blocks
+                WHERE blocker_id = $1
+                  AND blocked_id = $2
+            )
+            """,
+            recipient_id,
+            sender_id
+        )
+
+    if is_blocked:
+        await callback.answer(
+            "🚫 Владелец ссылки ограничил возможность "
+            "отправлять ему сообщения.",
+            show_alert=True
+        )
+        return
+
+    # Уникальный идентификатор этой отправки
+    spend_id = (
+        f"alias_spend:{sender_id}:"
+        f"{callback.message.chat.id}:"
+        f"{callback.message.message_id}"
+    )
+
+
+    try:
+        async with db_pool.acquire() as connection:
+            async with connection.transaction():
+
+                # Регистрируем уникальное списание
+                transaction_id = await connection.fetchval(
+                    """
+                    INSERT INTO wallet_transactions (
+                        telegram_id,
+                        item_type,
+                        amount,
+                        operation,
+                        payment_id,
+                        description
+                    )
+                    VALUES (
+                        $1,
+                        'alias_message',
+                        1,
+                        'spend',
+                        $2,
+                        $3
+                    )
+                    ON CONFLICT (payment_id) DO NOTHING
+                    RETURNING id
+                    """,
+                    sender_id,
+                    spend_id,
+                    f"Отправка сообщения с псевдонимом: {alias}"
+                )
+
+                if transaction_id is None:
+                    duplicate_operation = True
+                else:
+                    duplicate_operation = False
+
+                    # Списываем одну возможность
+                    new_balance = await connection.fetchval(
+                        """
+                        UPDATE users
+                        SET alias_messages_balance =
+                            alias_messages_balance - 1
+                        WHERE telegram_id = $1
+                          AND alias_messages_balance > 0
+                        RETURNING alias_messages_balance
+                        """,
+                        sender_id
+                    )
+
+                    if new_balance is None:
+                        raise ValueError(
+                            "INSUFFICIENT_ALIAS_BALANCE"
+                        )
+
+                    # Создаём или находим активный диалог
+                    user1_id = min(sender_id, recipient_id)
+                    user2_id = max(sender_id, recipient_id)
+
+                    dialog_id = await connection.fetchval(
+                        """
+                        INSERT INTO dialogs (user1_id, user2_id)
+                        VALUES ($1, $2)
+                        ON CONFLICT (user1_id, user2_id)
+                        WHERE is_active = TRUE
+                        DO NOTHING
+                        RETURNING id
+                        """,
+                        user1_id,
+                        user2_id
+                    )
+
+                    if dialog_id is None:
+                        dialog_id = await connection.fetchval(
+                            """
+                            SELECT id
+                            FROM dialogs
+                            WHERE user1_id = $1
+                              AND user2_id = $2
+                              AND is_active = TRUE
+                            """,
+                            user1_id,
+                            user2_id
+                        )
+
+                    if dialog_id is None:
+                        raise RuntimeError(
+                            "Не удалось создать или найти диалог"
+                        )
+
+                    # Сохраняем сообщение с псевдонимом
+                    message_id = await connection.fetchval(
+                        """
+                        INSERT INTO messages (
+                            dialog_id,
+                            sender_id,
+                            recipient_id,
+                            text,
+                            sender_alias
+                        )
+                        VALUES ($1, $2, $3, $4, $5)
+                        RETURNING id
+                        """,
+                        dialog_id,
+                        sender_id,
+                        recipient_id,
+                        alias_message_text,
+                        alias
+                    )
+
+        if duplicate_operation:
+            await callback.answer(
+                "Эта отправка уже обрабатывается.",
+                show_alert=True
+            )
+            return
+
+    except ValueError:
+        await callback.answer(
+            "Недостаточно сообщений с псевдонимом.",
+            show_alert=True
+        )
+        return
+
+    except Exception:
+        logging.exception(
+            "Ошибка подготовки сообщения с псевдонимом"
+        )
+
+        await callback.answer(
+            "Не удалось подготовить сообщение. "
+            "Баланс не должен измениться.",
+            show_alert=True
+        )
+        return
+
+
+
+    await callback.answer("Сообщение сохранено")
+    await callback.message.edit_reply_markup(
+        reply_markup=None
+    )
+    await callback.message.answer(
+        "⏳ Отправляем сообщение..."
+    )
+
+
+    try:
+        telegram_message = await bot.send_message(
+            chat_id=recipient_id,
+            text=(
+                f"🎭 Тебе пришло сообщение от «{alias}»!\n\n"
+                f"{alias_message_text}"
+            )
+        )
+
+    except Exception:
+        logging.exception(
+            "Ошибка доставки сообщения с псевдонимом"
+        )
+
+        async with db_pool.acquire() as connection:
+            await connection.execute(
+                """
+                UPDATE messages
+                SET delivery_status = 'unknown'
+                WHERE id = $1
+                  AND delivery_status = 'pending'
+                """,
+                message_id
+            )
+
+        await callback.message.answer(
+            "⚠️ Не удалось определить результат доставки. "
+            "Баланс временно не возвращён, чтобы избежать "
+            "повторной отправки."
+        )
+        await state.clear()
+        return
+
+
+    try:
+        async with db_pool.acquire() as connection:
+            async with connection.transaction():
+
+                await connection.execute(
+                    """
+                    UPDATE messages
+                    SET is_delivered = TRUE,
+                        telegram_message_id = $2,
+                        delivery_status = 'delivered'
+                    WHERE id = $1
+                    """,
+                    message_id,
+                    telegram_message.message_id
+                )
+
+                await connection.execute(
+                    """
+                    UPDATE users
+                    SET last_message_sent_at = NOW()
+                    WHERE telegram_id = $1
+                    """,
+                    sender_id
+                )
+
+                await connection.execute(
+                    """
+                    INSERT INTO message_rate_limits (
+                        sender_id,
+                        recipient_id
+                    )
+                    VALUES ($1, $2)
+                    """,
+                    sender_id,
+                    recipient_id
+                )
+
+    except Exception:
+        logging.exception(
+            "Сообщение доставлено, но не удалось обновить БД"
+        )
+
+        await callback.message.answer(
+            "⚠️ Сообщение доставлено, но не удалось "
+            "обновить историю и ограничения отправки. "
+            "Не отправляй его повторно."
+        )
+        await state.clear()
+        return
+
+    # Начисляем общую реферальную награду
+    try:
+        await award_alias_referral_reward(
+            sender_id=sender_id,
+            message_id=message_id
+        )
+    except Exception:
+        logging.exception(
+            "Ошибка начисления реферальной награды за псевдоним"
+        )
+
+
+    await callback.message.answer(
+        "✅ Сообщение с псевдонимом успешно отправлено!\n\n"
+        f"🎭 Псевдоним: {alias}\n"
+        "👛 Списана 1 возможность отправки."
+    )
+
+    await state.clear()
 
 
 
@@ -566,94 +1235,16 @@ async def receive_anonymous_message(
             "данных. Не отправляй сообщение повторно."
         )
 
-
-    # Начисляем реферальную награду после успешной доставки
-    if database_updated and referrer_id and referrer_id != sender_id:
+    # Начисляем общую реферальную награду
+    if database_updated:
         try:
-            async with db_pool.acquire() as connection:
-                async with connection.transaction():
-
-                    # Атомарно отмечаем награду у приглашённого
-                    registered_referrer_id = await connection.fetchval(
-                        """
-                        UPDATE users AS invited
-                        SET alias_referral_rewarded = TRUE
-                        WHERE invited.telegram_id = $1
-                          AND invited.referred_by = $2
-                          AND COALESCE(invited.alias_referral_rewarded, FALSE) = FALSE
-
-                          AND EXISTS (
-                              SELECT 1
-                              FROM users AS referrer
-                              WHERE referrer.telegram_id = $2
-                          )
-
-                          AND EXISTS (
-                              SELECT 1
-                              FROM messages AS current_message
-                              WHERE current_message.id = $3
-                                AND current_message.sender_id = $1
-                                AND current_message.is_delivered = TRUE
-                                AND current_message.delivery_status = 'delivered'
-                          )
-
-                          AND NOT EXISTS (
-                              SELECT 1
-                              FROM messages AS previous_message
-                              WHERE previous_message.sender_id = $1
-                                AND previous_message.id != $3
-                                AND previous_message.is_delivered = TRUE
-                                AND previous_message.delivery_status = 'delivered'
-                          )
-
-                        RETURNING invited.referred_by
-                        """,
-                        sender_id,
-                        referrer_id,
-                        message_id
-                    )
-
-
-                    # Начисляем награду и записываем её в историю
-                    if registered_referrer_id:
-                        await connection.execute(
-                            """
-                            UPDATE users
-                            SET alias_messages_balance =
-                                alias_messages_balance + 1
-                            WHERE telegram_id = $1
-                            """,
-                            registered_referrer_id
-                        )
-
-                        await connection.execute(
-                            """
-                            INSERT INTO wallet_transactions (
-                                telegram_id,
-                                item_type,
-                                amount,
-                                operation,
-                                payment_id,
-                                description
-                            )
-                            VALUES (
-                                $1,
-                                'alias_message',
-                                1,
-                                'referral_reward',
-                                $2,
-                                $3
-                            )
-                            """,
-                            registered_referrer_id,
-                            f"referral_alias_{sender_id}",
-                            f"Реферальная награда за приглашённого {sender_id}"
-                        )
-
-
+            await award_alias_referral_reward(
+                sender_id=sender_id,
+                message_id=message_id
+            )
         except Exception:
             logging.exception(
-                "Ошибка начисления реферальной награды"
+                "Ошибка начисления реферальной награды за обычное сообщение"
             )
 
     await state.clear()
@@ -781,9 +1372,9 @@ async def open_dialog_handler(callback: CallbackQuery):
 
         messages = await connection.fetch(
             """
-            SELECT id, sender_id, text, created_at
+            SELECT id, sender_id, sender_alias, text, created_at
             FROM (
-                SELECT id, sender_id, text, created_at
+                SELECT id, sender_id, sender_alias, text, created_at
                 FROM messages
                 WHERE dialog_id = $1
                 ORDER BY created_at DESC
@@ -843,7 +1434,11 @@ async def open_dialog_handler(callback: CallbackQuery):
             author = "Ты"
             keyboard = None
         else:
-            author = "Собеседник"
+            author = (
+                f"🎭 {msg['sender_alias']}"
+                if msg["sender_alias"]
+                else "Собеседник"
+            )
 
             keyboard = InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -2278,6 +2873,8 @@ async def on_startup(bot: Bot):
 
     bot_info = await bot.get_me()
     bot_username = bot_info.username
+
+    await retry_pending_alias_referrals()
 
     await bot.set_webhook(
         url=f"{render_url}{WEBHOOK_PATH}",
