@@ -173,12 +173,23 @@ async def retry_pending_alias_referrals():
             """
         )
 
+    logging.info(
+        "Найдено ожидающих реферальных наград: %s",
+        len(pending_users)
+    )
+
     for user in pending_users:
         try:
             await award_alias_referral_reward(
                 sender_id=user["telegram_id"],
                 message_id=0
             )
+
+            logging.info(
+                "Проверена ожидающая реферальная награда пользователя %s",
+                user["telegram_id"]
+            )
+
         except Exception:
             logging.exception(
                 "Ошибка повторного начисления реферальной награды "
