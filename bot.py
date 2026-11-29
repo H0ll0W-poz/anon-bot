@@ -911,6 +911,34 @@ async def confirm_alias_send(
 
                 await connection.execute(
                     """
+                    UPDATE users AS invited
+                    SET alias_referral_pending = TRUE
+                    WHERE invited.telegram_id = $1
+                      AND invited.referred_by IS NOT NULL
+                      AND invited.alias_referral_rewarded = FALSE
+                      AND EXISTS (
+                          SELECT 1
+                          FROM messages AS current_message
+                          WHERE current_message.id = $2
+                            AND current_message.sender_id = $1
+                            AND current_message.is_delivered = TRUE
+                            AND current_message.delivery_status = 'delivered'
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM messages AS previous_message
+                          WHERE previous_message.sender_id = $1
+                            AND previous_message.id != $2
+                            AND previous_message.is_delivered = TRUE
+                            AND previous_message.delivery_status = 'delivered'
+                      )
+                    """,
+                    sender_id,
+                    message_id
+                )
+
+                await connection.execute(
+                    """
                     UPDATE users
                     SET last_message_sent_at = NOW()
                     WHERE telegram_id = $1
@@ -1205,6 +1233,34 @@ async def receive_anonymous_message(
                     """,
                     message_id,
                     telegram_message.message_id
+                )
+
+                await connection.execute(
+                    """
+                    UPDATE users AS invited
+                    SET alias_referral_pending = TRUE
+                    WHERE invited.telegram_id = $1
+                      AND invited.referred_by IS NOT NULL
+                      AND invited.alias_referral_rewarded = FALSE
+                      AND EXISTS (
+                          SELECT 1
+                          FROM messages AS current_message
+                          WHERE current_message.id = $2
+                            AND current_message.sender_id = $1
+                            AND current_message.is_delivered = TRUE
+                            AND current_message.delivery_status = 'delivered'
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM messages AS previous_message
+                          WHERE previous_message.sender_id = $1
+                            AND previous_message.id != $2
+                            AND previous_message.is_delivered = TRUE
+                            AND previous_message.delivery_status = 'delivered'
+                      )
+                    """,
+                    sender_id,
+                    message_id
                 )
 
                 await connection.execute(
