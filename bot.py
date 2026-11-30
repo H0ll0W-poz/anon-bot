@@ -3636,8 +3636,11 @@ async def wallet_page_handler(callback: CallbackQuery):
     await callback.answer()
 
 
+POSTCARD_LINK_PAGE_SIZE = 10
+
+
 @dp.callback_query(F.data == "wallet_postcard_links", F.message.chat.type == "private")
-async def wallet_postcard_links(callback: CallbackQuery, *, refresh: bool = False):
+async def wallet_postcard_links(callback: CallbackQuery, *, refresh: bool = False, page: int = 0):
     if not bot_username:
         await callback.answer("Бот ещё запускается. Попробуй позже.", show_alert=True)
         return
@@ -3654,19 +3657,22 @@ async def wallet_postcard_links(callback: CallbackQuery, *, refresh: bool = Fals
              AND debit.item_type = 'postcard' AND debit.operation = 'spend'
             WHERE card.owner_id = $1
             ORDER BY debit.created_at DESC, debit.id DESC
-            LIMIT 10
+            LIMIT $2 OFFSET $3
             """,
             owner_id,
+            POSTCARD_LINK_PAGE_SIZE + 1,
+            page * POSTCARD_LINK_PAGE_SIZE,
         )
 
     if not cards:
-        await callback.answer("У тебя пока нет оплаченных ссылок на открытки.", show_alert=True)
+        message = "Эта страница недоступна." if page else "У тебя пока нет оплаченных ссылок на открытки."
+        await callback.answer(message, show_alert=True)
         return
 
     await callback.answer()
-    lines = ["💌 Последние оплаченные ссылки на открытки"]
+    lines = [f"💌 Оплаченные ссылки на открытки · страница {page + 1}"]
     buttons = []
-    for index, card in enumerate(cards, start=1):
+    for index, card in enumerate(cards[:POSTCARD_LINK_PAGE_SIZE], start=page * POSTCARD_LINK_PAGE_SIZE + 1):
         link = f"https://t.me/{bot_username}?start=card_{card['token']}"
         status = "Открыта" if card["enabled"] else "Закрыта"
         lines.append(f"{index}. {status} · страниц: {card['pages']}\n{link}")
@@ -3676,13 +3682,24 @@ async def wallet_postcard_links(callback: CallbackQuery, *, refresh: bool = Fals
                     text=f"↗️ Поделиться №{index}", callback_data=f"postcard_resend:{card['preview']}",
                 ),
                 InlineKeyboardButton(
-                    text=f"Закрыть №{index}", callback_data=f"postcard_close:{card['preview']}",
+                    text=f"Закрыть №{index}", callback_data=f"postcard_close:{card['preview']}:{page}",
                 ),
             ])
         else:
             buttons.append([InlineKeyboardButton(
-                text=f"Открыть ссылку №{index}", callback_data=f"postcard_reopen:{card['preview']}",
+                text=f"Открыть ссылку №{index}", callback_data=f"postcard_reopen:{card['preview']}:{page}",
             )])
+    navigation = []
+    if page:
+        navigation.append(InlineKeyboardButton(
+            text="← Новее", callback_data=f"wallet_postcard_links:{page - 1}",
+        ))
+    if len(cards) > POSTCARD_LINK_PAGE_SIZE:
+        navigation.append(InlineKeyboardButton(
+            text="Старее →", callback_data=f"wallet_postcard_links:{page + 1}",
+        ))
+    if navigation:
+        buttons.append(navigation)
     respond = callback.message.edit_text if refresh else callback.message.answer
     await respond(
         "\n\n".join(lines),
@@ -3692,11 +3709,25 @@ async def wallet_postcard_links(callback: CallbackQuery, *, refresh: bool = Fals
 
 
 @dp.callback_query(
+    F.data.regexp(r"^wallet_postcard_links:\d{1,7}$"),
+    F.message.chat.type == "private",
+)
+async def change_postcard_links_page(callback: CallbackQuery):
+    page = int(callback.data.rsplit(":", 1)[1])
+    await wallet_postcard_links(callback, refresh=True, page=page)
+
+
+@dp.callback_query(
     F.data.startswith(("postcard_close:", "postcard_reopen:")),
     F.message.chat.type == "private",
 )
 async def set_postcard_link_access(callback: CallbackQuery):
-    action, _, preview = callback.data.partition(":")
+    action, _, target = callback.data.partition(":")
+    preview, _, page_number = target.partition(":")
+    if page_number and not (page_number.isascii() and page_number.isdecimal() and len(page_number) <= 7):
+        await callback.answer("Эта страница недоступна.", show_alert=True)
+        return
+    page = int(page_number) if page_number else 0
     enabled = action == "postcard_reopen"
     async with db_pool.acquire() as connection:
         updated = await connection.fetchval(
@@ -3713,7 +3744,7 @@ async def set_postcard_link_access(callback: CallbackQuery):
         await callback.answer("Настройка уже применена или ссылка недоступна.", show_alert=True)
         return
 
-    await wallet_postcard_links(callback, refresh=True)
+    await wallet_postcard_links(callback, refresh=True, page=page)
 
 
 async def wallet_page(user_id: int, page: int):
