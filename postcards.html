@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Открытки ANON</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;background:var(--tg-theme-bg-color,#f7f2fa);color:var(--tg-theme-text-color,#261a30);font:16px system-ui}main{max-width:630px;margin:auto;padding:20px;display:grid;gap:16px}h1{margin:0;font-size:28px}canvas{width:100%;border-radius:16px;display:block}label{display:grid;gap:6px}input,textarea,select,button{font:inherit;max-width:100%}textarea,select,button{border:1px solid #91859a;border-radius:9px;padding:8px}textarea{width:100%;resize:vertical}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}button{background:var(--tg-theme-button-color,#634499);color:var(--tg-theme-button-text-color,#fff);min-height:46px;border:0}button:disabled{opacity:.55}#status:empty{display:none}
+</style>
+<main>
+<h1>Открытка</h1>
+<canvas id="card" width="900" height="600" aria-label="Предпросмотр открытки"></canvas>
+<label>Шаблон<select id="template"><option value="sun">Солнечный привет</option><option value="heart">Тёплые слова</option><option value="stars">Звёздное небо</option><option value="blank">Чистый фон</option></select></label>
+<label>Своя картинка<input id="image" type="file" accept="image/*"></label>
+<button id="remove" hidden type="button">Убрать картинку</button>
+<div class="grid"><label>Фон<input id="background" type="color" value="#ffe5ae"></label><label>Цвет текста<input id="ink" type="color" value="#342447"></label></div>
+<label>Текст<textarea id="caption" maxlength="180" rows="2" placeholder="Напиши пожелание"></textarea></label>
+<div class="grid"><label>Размер<input id="size" type="range" min="24" max="68" value="42"></label><label>Стиль<select id="style"><option value="normal">Обычный</option><option value="bold">Жирный</option><option value="italic">Курсив</option><option value="serif">С засечками</option></select></label></div>
+<button id="preview" type="button">Предпросмотр в чате</button>
+<div id="status" role="status"></div>
+</main>
+<script>
+const app = window.Telegram?.WebApp;
+app?.ready();
+app?.expand();
+const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
+const {card, template, image, remove, background, ink, caption, size, style, preview, status} = elements;
+const ctx = card.getContext('2d');
+const presets = {
+  sun: ['#ffe5ae', '#a65014', '☀'],
+  heart: ['#fad8e5', '#ae3165', '♥'],
+  stars: ['#252857', '#fed782', '✦'],
+  blank: ['#ffffff', '#67568c', ''],
+};
+let artwork;
+let selection = 0;
+
+function draw() {
+  const [, accent, symbol] = presets[template.value];
+  ctx.fillStyle = background.value;
+  ctx.fillRect(0, 0, 900, 600);
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(25, 25, 850, 550);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const hasText = Boolean(caption.value.trim());
+  const artHeight = hasText ? 250 : 500;
+  if (artwork) {
+    const scale = Math.min(760 / artwork.width, artHeight / artwork.height);
+    const width = artwork.width * scale;
+    const height = artwork.height * scale;
+    ctx.drawImage(artwork, (900 - width) / 2, (hasText ? 160 : 300) - height / 2, width, height);
+  } else if (symbol) {
+    ctx.fillStyle = accent;
+    ctx.font = '185px system-ui';
+    ctx.fillText(symbol, 450, hasText ? 165 : 300);
+  }
+
+  const fontSize = Number(size.value);
+  const fontStyle = ['bold', 'italic'].includes(style.value) ? style.value : 'normal';
+  const fontFamily = style.value === 'serif' ? 'serif' : 'system-ui';
+  ctx.font = `${fontStyle} ${fontSize}px ${fontFamily}`;
+  ctx.fillStyle = ink.value;
+  const lines = [];
+  for (const paragraph of caption.value.trim().split('\n')) {
+    let line = '';
+    for (const character of paragraph) {
+      if (line && ctx.measureText(line + character).width > 760) {
+        lines.push(line);
+        line = '';
+      }
+      line += character;
+    }
+    lines.push(line);
+  }
+  const lineHeight = fontSize * 1.18;
+  const fits = !hasText || lines.length * lineHeight <= 248;
+  if (hasText) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(50, 304, 800, 248);
+    ctx.clip();
+    lines.forEach((line, index) => ctx.fillText(line, 450, 312 + lineHeight * (index + 0.5)));
+    ctx.restore();
+  }
+  return fits;
+}
+
+function refresh() {
+  const fits = draw();
+  preview.disabled = !fits;
+  status.textContent = fits ? '' : 'Текст не помещается. Уменьши размер или сократи его.';
+}
+for (const control of [background, ink, caption, size, style]) control.addEventListener('input', refresh);
+template.addEventListener('change', () => {
+  background.value = presets[template.value][0];
+  ink.value = template.value === 'stars' ? '#ffffff' : '#342447';
+  refresh();
+});
+image.addEventListener('change', async () => {
+  const current = ++selection;
+  const file = image.files[0];
+  if (!file) return;
+  if (file.size > 12 * 1024 * 1024) {
+    status.textContent = 'Выбери картинку до 12 МБ.';
+    return;
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    if (current !== selection) { bitmap.close(); return; }
+    artwork?.close();
+    artwork = bitmap;
+    remove.hidden = false;
+    refresh();
+  } catch {
+    if (current === selection) status.textContent = 'Не удалось открыть картинку.';
+  }
+});
+remove.addEventListener('click', () => {
+  selection++;
+  artwork?.close();
+  artwork = undefined;
+  image.value = '';
+  remove.hidden = true;
+  refresh();
+});
+let uploading = false;
+preview.addEventListener('click', async () => {
+  if (uploading || !draw()) return;
+  if (!app?.initData) {
+    status.textContent = 'Открой редактор из чата с ANON.';
+    return;
+  }
+  uploading = true;
+  preview.disabled = true;
+  status.textContent = 'Отправляем предпросмотр…';
+  try {
+    const draft = new URL(location.href).searchParams.get('draft') || '';
+    const body = await new Promise(resolve => card.toBlob(resolve, 'image/png'));
+    if (!body) throw new Error('Не удалось подготовить изображение.');
+    const response = await fetch('/postcards?' + new URLSearchParams({draft}), {
+      method: 'POST', headers: {'X-Telegram-Init-Data': app.initData}, body,
+    });
+    if (!response.ok) throw new Error(await response.text());
+    app.close();
+  } catch (error) {
+    status.textContent = error.message || 'Не удалось отправить предпросмотр.';
+  } finally {
+    uploading = false;
+    preview.disabled = !draw();
+  }
+});
+refresh();
+</script>
+</html>

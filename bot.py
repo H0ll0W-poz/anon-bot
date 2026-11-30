@@ -1,16 +1,20 @@
 
 import asyncio
+import hmac
+import json
+import time
 import logging
 import os
 import secrets
 import asyncpg
 from datetime import datetime
 from io import BytesIO
-from urllib.parse import urlencode
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode
 
 from dotenv import load_dotenv
 from aiohttp import web
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import (
@@ -28,6 +32,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineKeyboardButton,
     BufferedInputFile,
+    WebAppInfo,
     LabeledPrice,
     PreCheckoutQuery,
 )
@@ -41,11 +46,6 @@ from aiogram.fsm.context import FSMContext
 load_dotenv()
 ADMIN_ID = 5079879936
 ALIAS_STAR_PRICES = {1: 5, 5: 20, 10: 30}
-POSTCARD_TEMPLATES = {
-    "sun": ("☀️ Солнечный привет", "#FFE5AE", "#EE962D", "#9E4716"),
-    "heart": ("💗 Тёплые слова", "#FAD8E5", "#D34E78", "#952E58"),
-    "stars": ("✨ Звёздное небо", "#252857", "#FED782", "#9098DC"),
-}
 ALIAS_PURCHASE_DESCRIPTION = "Покупка сообщений с псевдонимом за "
 PAYMENT_SUPPORT_HEADER = "Обращение по оплате ANON\nTelegram ID: "
 ALIAS_PURCHASE_TERMS = (
@@ -252,7 +252,6 @@ class SendMessageState(StatesGroup):
     waiting_for_bio = State()
     waiting_for_alias = State()
     waiting_for_alias_message = State()
-    waiting_for_postcard_caption = State()
 
 
 
@@ -765,37 +764,12 @@ async def receive_username(
         reply_markup=anonymous_message_menu
     )
 
-def render_postcard(template: str) -> BufferedInputFile:
-    _, background, accent, border = POSTCARD_TEMPLATES[template]
-    card = Image.new("RGB", (900, 600), background)
-    draw = ImageDraw.Draw(card)
-    draw.rounded_rectangle((35, 35, 865, 565), radius=38, outline=border, width=4)
-    draw.rounded_rectangle((53, 53, 847, 547), radius=30, outline=border, width=2)
-
-    if template == "sun":
-        draw.ellipse((315, 165, 585, 435), fill=accent)
-        for x, y in ((240, 300), (660, 300), (450, 104), (450, 496),
-                     (297, 147), (603, 147), (297, 453), (603, 453)):
-            draw.ellipse((x - 11, y - 11, x + 11, y + 11), fill=border)
-    elif template == "heart":
-        draw.ellipse((290, 165, 470, 345), fill=accent)
-        draw.ellipse((430, 165, 610, 345), fill=accent)
-        draw.polygon(((299, 295), (601, 295), (450, 455)), fill=accent)
-    else:
-        for x, y, size in ((200, 215, 32), (325, 360, 50), (450, 260, 105),
-                           (600, 155, 37), (685, 390, 61), (231, 437, 26)):
-            inset = size // 4
-            draw.polygon(((x, y - size), (x + inset, y - inset), (x + size, y),
-                          (x + inset, y + inset), (x, y + size), (x - inset, y + inset),
-                          (x - size, y), (x - inset, y - inset)), fill=accent)
-
-    output = BytesIO()
-    card.save(output, format="PNG")
-    return BufferedInputFile(output.getvalue(), filename=f"anon-postcard-{template}.png")
-
-
 @dp.message(F.text == "💌 Отправить открытку")
 async def begin_postcard(message: Message, state: FSMContext):
+    if message.chat.type != "private":
+        await message.answer("Открой редактор открыток в личном чате с ANON.")
+        return
+
     data = await state.get_data()
     recipient_id = data.get("recipient_id")
     if not recipient_id:
@@ -805,55 +779,75 @@ async def begin_postcard(message: Message, state: FSMContext):
     await state.clear()
     draft = secrets.token_urlsafe(9)
     await state.set_data({"recipient_id": recipient_id, "postcard_draft": draft})
+    app_url = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
     await message.answer(
-        "💌 Выбери готовую открытку. Отправка стоит 1 открытку из кошелька.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=design[0], callback_data=f"postcard_pick:{draft}:{key}")]
-            for key, design in POSTCARD_TEMPLATES.items()
-        ]),
-    )
-
-
-@dp.callback_query(F.data.startswith("postcard_pick:"))
-async def pick_postcard(callback: CallbackQuery, state: FSMContext):
-    draft, _, template = callback.data.removeprefix("postcard_pick:").partition(":")
-    data = await state.get_data()
-    if draft != data.get("postcard_draft") or template not in POSTCARD_TEMPLATES:
-        await callback.answer("Этот выбор открытки устарел.", show_alert=True)
-        return
-    await state.update_data(postcard_template=template, postcard_preview=None)
-    await state.set_state(SendMessageState.waiting_for_postcard_caption)
-    await callback.answer()
-    await callback.message.answer(
-        "Напиши подпись до 900 символов или отправь «-», чтобы оставить открытку без подписи."
-    )
-
-
-@dp.message(SendMessageState.waiting_for_postcard_caption)
-async def preview_postcard(message: Message, state: FSMContext):
-    caption = (message.text or "").strip()
-    if not caption or len(caption.encode("utf-16-le")) // 2 > 900:
-        await message.answer("Введи подпись до 900 символов или отправь «-».")
-        return
-
-    data = await state.get_data()
-    template = data.get("postcard_template")
-    if template not in POSTCARD_TEMPLATES or not data.get("recipient_id"):
-        await state.clear()
-        await message.answer("Открой отправку открытки заново.", reply_markup=main_menu)
-        return
-
-    caption = "" if caption == "-" else caption
-    preview = secrets.token_urlsafe(9)
-    await state.update_data(postcard_caption=caption, postcard_preview=preview)
-    await message.answer_photo(
-        render_postcard(template),
-        caption="💌 Предпросмотр открытки" + (f"\n\n{caption}" if caption else ""),
+        "💌 Открой редактор. Отправка стоит 1 открытку из кошелька.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Отправить · 1 💌", callback_data=f"postcard_send:{preview}"),
-            InlineKeyboardButton(text="❌ Отмена", callback_data=f"postcard_cancel:{preview}"),
+            InlineKeyboardButton(
+                text="Открыть редактор открыток",
+                web_app=WebAppInfo(url=f"{app_url}/postcards?draft={draft}"),
+            )
         ]]),
     )
+
+
+def postcard_app_user(init_data: str) -> int:
+    fields = dict(parse_qsl(init_data, strict_parsing=True))
+    signature = fields.pop("hash")
+    check = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
+    secret = hmac.digest(b"WebAppData", TOKEN.encode(), "sha256")
+    expected = hmac.digest(secret, check.encode(), "sha256").hex()
+    if not hmac.compare_digest(expected.encode(), signature.encode()):
+        raise ValueError("Invalid Telegram signature")
+    age = time.time() - int(fields["auth_date"])
+    user_id = json.loads(fields["user"])["id"]
+    if not -60 <= age <= 3600 or type(user_id) is not int or user_id <= 0:
+        raise ValueError("Invalid Telegram session")
+    return user_id
+
+
+async def submit_postcard(request: web.Request):
+    try:
+        user_id = postcard_app_user(request.headers.get("X-Telegram-Init-Data", ""))
+    except (ValueError, TypeError, KeyError):
+        raise web.HTTPUnauthorized(text="Открой редактор заново из Telegram.")
+
+    draft = request.query.get("draft", "")
+    state = dp.fsm.get_context(bot=bot, chat_id=user_id, user_id=user_id)
+    image = await request.read()
+    try:
+        with Image.open(BytesIO(image), formats=["PNG"]) as card:
+            if card.size != (900, 600):
+                raise ValueError("Invalid canvas size")
+            output = BytesIO()
+            card.convert("RGB").save(output, format="PNG")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise web.HTTPBadRequest(text="Не удалось прочитать открытку.")
+
+    data = await state.get_data()
+    if not draft or draft != data.get("postcard_draft"):
+        raise web.HTTPConflict(text="Черновик устарел. Открой редактор заново.")
+
+    preview = secrets.token_urlsafe(9)
+    await state.update_data(postcard_preview=preview)
+    try:
+        await bot.send_photo(
+            user_id,
+            BufferedInputFile(output.getvalue(), filename="anon-postcard.png"),
+            caption="💌 Предпросмотр открытки",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="✅ Отправить · 1 💌", callback_data=f"postcard_send:{preview}"),
+                InlineKeyboardButton(text="❌ Отмена", callback_data=f"postcard_cancel:{preview}"),
+            ]]),
+        )
+    except TelegramAPIError:
+        logging.exception("Не удалось отправить предпросмотр открытки")
+        raise web.HTTPBadGateway(text="Предпросмотр не отправлен. Попробуй ещё раз.")
+    return web.Response(status=204)
+
+
+async def postcard_editor(request: web.Request):
+    return web.FileResponse(Path(__file__).with_name("postcards.html"))
 
 
 @dp.callback_query(F.data.startswith(("postcard_send:", "postcard_cancel:")))
@@ -875,7 +869,7 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Нельзя отправить открытку себе.", show_alert=True)
         return
 
-    photo = render_postcard(data["postcard_template"])
+    photo = callback.message.photo[-1].file_id
     try:
         async with db_pool.acquire() as connection:
             async with connection.transaction():
@@ -933,11 +927,10 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
     except TelegramAPIError:
         logging.warning("Не удалось подтвердить нажатие для открытки %s", preview)
 
-    caption = data["postcard_caption"]
     try:
         await bot.send_photo(
             recipient_id, photo,
-            caption="💌 Тебе пришла анонимная открытка!" + (f"\n\n{caption}" if caption else ""),
+            caption="💌 Тебе пришла анонимная открытка!",
         )
     except (TelegramBadRequest, TelegramForbiddenError):
         try:
@@ -3543,13 +3536,15 @@ async def main():
             ADD COLUMN IF NOT EXISTS sender_alias TEXT
         """)
 
-    app = web.Application()
+    app = web.Application(client_max_size=3 * 1024 * 1024)
     app.cleanup_ctx.append(alias_referral_retry_context)
 
     async def health_check(request):
         return web.Response(text="ANON is running")
 
     app.router.add_get("/", health_check)
+    app.router.add_get("/postcards", postcard_editor)
+    app.router.add_post("/postcards", submit_postcard)
 
     webhook_handler = SimpleRequestHandler(
         dispatcher=dp,
