@@ -24,6 +24,7 @@ nav button,.actions button{padding-inline:12px}
 <div class="actions">
 <button id="movePageEarlier" type="button">← Страницу раньше</button>
 <button id="movePageLater" type="button">Страницу позже →</button>
+<button id="duplicatePage" type="button">Копировать страницу</button>
 <button id="removePage" type="button">Удалить страницу</button>
 </div>
 <label>Шаблон<select id="template"><option value="sun">Солнечный привет</option><option value="heart">Тёплые слова</option><option value="stars">Звёздное небо</option><option value="blank">Чистый фон</option></select></label>
@@ -57,7 +58,7 @@ const {
   card, template, image, imageControls, zoom, offsetX, offsetY, remove,
   background, ink, caption, size, style, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
-  movePageEarlier, movePageLater,
+  movePageEarlier, movePageLater, duplicatePage,
 } = elements;
 const presets = {
   sun: ['#ffe5ae', '#a65014', '☀'],
@@ -276,6 +277,7 @@ function goTo(index) {
   previous.disabled = index === 0;
   next.disabled = index === pages.length - 1;
   addPage.disabled = pages.length >= MAX_PAGES;
+  duplicatePage.disabled = pages.length >= MAX_PAGES;
   removePage.disabled = pages.length === 1;
   movePageEarlier.disabled = index === 0;
   movePageLater.disabled = index === pages.length - 1;
@@ -299,10 +301,22 @@ addPage.addEventListener('click', () => {
   pages.push(newPage('blank'));
   goTo(pages.length - 1);
 });
+duplicatePage.addEventListener('click', () => {
+  if (uploading || pages.length >= MAX_PAGES) return;
+  const source = page();
+  const copy = {...source, blocks: source.blocks.map(layer => ({...layer}))};
+  pages.splice(pageIndex + 1, 0, copy);
+  goTo(pageIndex + 1);
+});
+
+function releaseUnusedArtwork(artwork) {
+  if (artwork && !pages.some(surface => surface.artwork === artwork)) artwork.close();
+}
+
 removePage.addEventListener('click', () => {
   if (uploading || pages.length === 1) return;
-  page().artwork?.close();
-  pages.splice(pageIndex, 1);
+  const [removed] = pages.splice(pageIndex, 1);
+  releaseUnusedArtwork(removed.artwork);
   goTo(Math.min(pageIndex, pages.length - 1));
 });
 addText.addEventListener('click', () => {
@@ -360,8 +374,9 @@ image.addEventListener('change', async () => {
   try {
     const bitmap = await createImageBitmap(file);
     if (current !== selection) { bitmap.close(); return; }
-    page().artwork?.close();
+    const previousArtwork = page().artwork;
     page().artwork = bitmap;
+    releaseUnusedArtwork(previousArtwork);
     page().selectedImage = true;
     for (const control of [zoom, offsetX, offsetY]) {
       control.value = control.defaultValue;
@@ -375,8 +390,9 @@ image.addEventListener('change', async () => {
 });
 remove.addEventListener('click', () => {
   selection++;
-  page().artwork?.close();
+  const previousArtwork = page().artwork;
   delete page().artwork;
+  releaseUnusedArtwork(previousArtwork);
   page().selectedImage = false;
   image.value = '';
   imageControls.hidden = true;
