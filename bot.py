@@ -402,9 +402,13 @@ async def start_handler(
 @dp.message(lambda message: message.text == "🔎 Написать по username")
 async def begin_username_search(
     message: Message,
-    state: FSMContext
+    state: FSMContext,
+    *,
+    alias_username_search: bool = False
 ):
     await state.clear()
+    if alias_username_search:
+        await state.update_data(alias_username_search=True)
     await state.set_state(SendMessageState.waiting_for_username)
 
     await message.answer(
@@ -450,10 +454,16 @@ async def receive_username(
         )
         return
 
-    await state.update_data(
-        recipient_id=recipient["telegram_id"],
-        referrer_id=None
-    )
+    data = await state.get_data()
+    await state.set_data({
+        "recipient_id": recipient["telegram_id"],
+        "referrer_id": None
+    })
+
+    if data.get("alias_username_search"):
+        await state.set_state(None)
+        await begin_alias_message(message, state)
+        return
 
     await state.set_state(SendMessageState.waiting_for_text)
 
@@ -493,9 +503,7 @@ async def begin_alias_message(
     data = await state.get_data()
 
     if not data.get("recipient_id"):
-        await message.answer(
-            "Сначала перейди по персональной ссылке ANON."
-        )
+        await begin_username_search(message, state, alias_username_search=True)
         return
 
     async with db_pool.acquire() as connection:
