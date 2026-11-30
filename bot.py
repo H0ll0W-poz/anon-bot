@@ -473,7 +473,8 @@ async def payment_support(message: Message, command: CommandObject):
             ADMIN_ID,
             f"{PAYMENT_SUPPORT_HEADER}{user_id}\n\n"
             f"{details}\n\n"
-            "Чтобы ответить покупателю, ответь на это сообщение командой /payreply и добавь текст.",
+            "Ответь на это сообщение командой /payhistory для просмотра покупок "
+            "или /payreply с текстом для покупателя.",
         )
     except TelegramAPIError:
         logging.exception("Не удалось передать обращение по оплате владельцу ANON")
@@ -482,23 +483,67 @@ async def payment_support(message: Message, command: CommandObject):
     await message.answer("Обращение передано владельцу ANON.")
 
 
+def payment_support_customer(message: Message) -> int | None:
+    request = message.reply_to_message
+    if (
+        not request or not request.from_user or request.from_user.id != bot.id
+        or not request.text or not request.text.startswith(PAYMENT_SUPPORT_HEADER)
+    ):
+        return None
+
+    customer_id = request.text.removeprefix(PAYMENT_SUPPORT_HEADER).partition("\n")[0]
+    if not customer_id.isascii() or not customer_id.isdecimal() or len(customer_id) > 16:
+        return None
+    return int(customer_id)
+
+
+@dp.message(Command("payhistory"), F.chat.type == "private")
+async def show_payment_support_history(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("Команда доступна владельцу ANON.")
+        return
+
+    customer_id = payment_support_customer(message)
+    if customer_id is None:
+        await message.answer("Ответь командой /payhistory на сообщение с обращением.")
+        return
+
+    async with db_pool.acquire() as connection:
+        purchases = await connection.fetch(
+            """
+            SELECT amount, payment_id, description, created_at
+            FROM wallet_transactions
+            WHERE telegram_id = $1
+              AND operation = 'purchase'
+              AND item_type = 'alias_message'
+            ORDER BY created_at DESC, id DESC
+            LIMIT 5
+            """,
+            customer_id,
+        )
+
+    if not purchases:
+        await message.answer("В кошельке покупателя нет записей о покупке сообщений с псевдонимом.")
+        return
+
+    history = "\n\n".join(
+        f"{purchase['created_at']:%d.%m.%Y} · Начислено: {purchase['amount']}\n"
+        f"{purchase['description'] or 'Покупка сообщений с псевдонимом'}\n"
+        f"ID платежа: {purchase['payment_id'] or 'нет данных'}"
+        for purchase in purchases
+    )
+    await message.answer(f"Последние покупки ANON\nTelegram ID: {customer_id}\n\n{history}")
+
+
 @dp.message(Command("payreply"), F.chat.type == "private")
 async def reply_to_payment_support(message: Message, command: CommandObject):
     if message.from_user.id != ADMIN_ID:
         await message.answer("Команда доступна владельцу ANON.")
         return
 
-    request = message.reply_to_message
-    if (
-        not request or not request.from_user or request.from_user.id != bot.id
-        or not request.text or not request.text.startswith(PAYMENT_SUPPORT_HEADER)
-    ):
+    customer_id = payment_support_customer(message)
+    if customer_id is None:
         await message.answer("Ответь командой /payreply на сообщение с обращением.")
-        return
-
-    customer_id = request.text.removeprefix(PAYMENT_SUPPORT_HEADER).partition("\n")[0]
-    if not customer_id.isascii() or not customer_id.isdecimal() or len(customer_id) > 16:
-        await message.answer("В обращении отсутствует корректный Telegram ID покупателя.")
         return
 
     reply = (command.args or "").strip()
@@ -507,7 +552,7 @@ async def reply_to_payment_support(message: Message, command: CommandObject):
         return
 
     try:
-        await bot.send_message(int(customer_id), f"💬 Поддержка ANON\n\n{reply}")
+        await bot.send_message(customer_id, f"💬 Поддержка ANON\n\n{reply}")
     except TelegramAPIError:
         logging.exception("Не удалось доставить ответ поддержки ANON")
         await message.answer("Ответ не доставлен. Попробуй ещё раз.")
