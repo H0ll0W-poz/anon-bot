@@ -835,6 +835,7 @@ async def submit_postcard(request: web.Request):
             user_id,
             BufferedInputFile(output.getvalue(), filename="anon-postcard.png"),
             caption="💌 Предпросмотр открытки",
+            protect_content=True,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="✅ Отправить · 1 💌", callback_data=f"postcard_send:{preview}"),
                 InlineKeyboardButton(text="❌ Отмена", callback_data=f"postcard_cancel:{preview}"),
