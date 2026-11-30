@@ -10,13 +10,13 @@ from urllib.parse import urlencode
 from dotenv import load_dotenv
 from aiohttp import web
 
-from aiogram import Bot, Dispatcher
+from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
     TelegramForbiddenError,
 )
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.filters.command import CommandObject
 from aiogram.types import (
     Message,
@@ -24,7 +24,9 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
     KeyboardButton,
     InlineKeyboardMarkup,
-    InlineKeyboardButton
+    InlineKeyboardButton,
+    LabeledPrice,
+    PreCheckoutQuery,
 )
 from aiogram.webhook.aiohttp_server import (
     SimpleRequestHandler,
@@ -35,6 +37,13 @@ from aiogram.fsm.context import FSMContext
 
 load_dotenv()
 ADMIN_ID = 5079879936
+ALIAS_STAR_PRICES = {1: 5, 5: 20, 10: 30}
+ALIAS_PURCHASE_TERMS = (
+    "Покупка ANON оплачивается в Telegram Stars. После подтверждения оплаты "
+    "пакет начисляется в кошелёк этого аккаунта. Одна единица даёт право на "
+    "одну отправку сообщения с псевдонимом. По вопросам оплаты и возврата "
+    "обращайся к владельцу ANON через /paysupport."
+)
 
 TOKEN = os.getenv("BOT_TOKEN")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET")
@@ -316,6 +325,163 @@ async def choose_message_recipient(message: Message):
 
 
 # START
+def alias_purchase_quantity(payload: str, user_id: int, currency: str, total: int):
+    if currency == "XTR":
+        for quantity, price in ALIAS_STAR_PRICES.items():
+            if total == price and payload == f"alias_v1:{quantity}:{user_id}":
+                return quantity
+    return None
+
+
+@dp.callback_query(F.data.startswith("buy_alias:"))
+async def buy_alias_package(callback: CallbackQuery):
+    package = callback.data.removeprefix("buy_alias:")
+    price = next((price for count, price in ALIAS_STAR_PRICES.items() if str(count) == package), None)
+    if price is None or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Пакет недоступен.", show_alert=True)
+        return
+    await callback.message.answer(
+        f"Отправок с псевдонимом: {package}\nСтоимость: {price} ⭐\n\n"
+        f"{ALIAS_PURCHASE_TERMS}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="Принимаю условия · к оплате",
+                callback_data=f"pay_alias:{package}",
+            )
+        ]]),
+    )
+    await callback.answer()
+
+
+@dp.message(Command("terms"))
+async def purchase_terms(message: Message):
+    await message.answer(ALIAS_PURCHASE_TERMS)
+
+
+@dp.callback_query(F.data.startswith("pay_alias:"))
+async def invoice_alias_package(callback: CallbackQuery):
+    package = callback.data.removeprefix("pay_alias:")
+    quantity = next((count for count in ALIAS_STAR_PRICES if str(count) == package), None)
+    if quantity is None or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Пакет недоступен.", show_alert=True)
+        return
+
+    user_id = callback.from_user.id
+    await callback.answer()
+    await bot.send_invoice(
+        chat_id=user_id,
+        title="Сообщения с псевдонимом",
+        description=(
+            f"Отправок с псевдонимом в кошелёк ANON: {quantity}. "
+            "Начисление после оплаты. Помощь с покупкой — /paysupport."
+        ),
+        payload=f"alias_v1:{quantity}:{user_id}",
+        currency="XTR",
+        prices=[LabeledPrice(label="Отправки с псевдонимом", amount=ALIAS_STAR_PRICES[quantity])],
+    )
+
+
+@dp.pre_checkout_query()
+async def check_alias_purchase(query: PreCheckoutQuery):
+    user_id = query.from_user.id
+    quantity = alias_purchase_quantity(
+        query.invoice_payload, user_id, query.currency, query.total_amount
+    )
+    if quantity is not None:
+        try:
+            async with asyncio.timeout(5):
+                async with db_pool.acquire() as connection:
+                    wallet_exists = await connection.fetchval(
+                        "SELECT EXISTS (SELECT 1 FROM users WHERE telegram_id = $1)", user_id
+                    )
+        except (TimeoutError, asyncpg.PostgresError, OSError):
+            logging.exception("Не удалось проверить кошелёк перед оплатой")
+        else:
+            if wallet_exists:
+                await query.answer(ok=True)
+                return
+
+    await query.answer(
+        ok=False,
+        error_message="Не удалось проверить пакет или кошелёк. Открой /start и попробуй снова.",
+    )
+
+
+@dp.message(F.successful_payment)
+async def credit_alias_purchase(message: Message):
+    payment = message.successful_payment
+    user_id = message.from_user.id
+    quantity = alias_purchase_quantity(
+        payment.invoice_payload, user_id, payment.currency, payment.total_amount
+    )
+    if quantity is None:
+        logging.error("Неизвестный платёж Telegram Stars: %s", payment.telegram_payment_charge_id)
+        await message.answer("Не удалось распознать покупку. Напиши в /paysupport.")
+        return
+
+    async with db_pool.acquire() as connection:
+        async with connection.transaction():
+            transaction_id = await connection.fetchval(
+                """
+                INSERT INTO wallet_transactions (
+                    telegram_id, item_type, amount, operation, payment_id, description
+                )
+                VALUES ($1, 'alias_message', $2, 'purchase', $3, $4)
+                ON CONFLICT (payment_id) DO NOTHING
+                RETURNING id
+                """,
+                user_id,
+                quantity,
+                payment.telegram_payment_charge_id,
+                f"Покупка сообщений с псевдонимом за {payment.total_amount} Stars",
+            )
+            if transaction_id is None:
+                return
+            balance = await connection.fetchval(
+                """
+                UPDATE users
+                SET alias_messages_balance = alias_messages_balance + $2
+                WHERE telegram_id = $1
+                RETURNING alias_messages_balance
+                """,
+                user_id,
+                quantity,
+            )
+            if balance is None:
+                raise RuntimeError("Кошелёк для оплаченного пакета не найден")
+
+    try:
+        await message.answer(f"✅ Покупка оплачена. Начислено: {quantity}. Баланс: {balance}.")
+    except TelegramAPIError:
+        logging.warning("Покупка начислена, но уведомление не отправлено", exc_info=True)
+
+
+@dp.message(Command("paysupport"))
+async def payment_support(message: Message, command: CommandObject):
+    if not command.args:
+        await message.answer(
+            "По покупкам помогает команда ANON. Telegram Support не обрабатывает покупки в ANON.\n\n"
+            "Чтобы передать обращение владельцу ANON, отправь /paysupport и описание проблемы."
+        )
+        return
+
+    user_id = message.from_user.id
+    details = command.args[:2000]
+    try:
+        await bot.send_message(
+            ADMIN_ID,
+            f"Обращение по оплате ANON\nTelegram ID: {user_id}\n\n{details}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Открыть профиль покупателя", url=f"tg://user?id={user_id}")
+            ]]),
+        )
+    except TelegramAPIError:
+        logging.exception("Не удалось передать обращение по оплате владельцу ANON")
+        await message.answer("Не удалось передать обращение. Попробуй немного позже.")
+        return
+    await message.answer("Обращение передано владельцу ANON.")
+
+
 @dp.message(CommandStart())
 async def start_handler(
     message: Message,
@@ -2915,7 +3081,16 @@ async def wallet_page(user_id: int, page: int):
             text="Старее →", callback_data=f"wallet_page:{page + 1}"
         ))
 
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[buttons]) if buttons else None
+    package_buttons = [
+        [InlineKeyboardButton(
+            text=f"Купить: {quantity} шт. за {price} ⭐",
+            callback_data=f"buy_alias:{quantity}",
+        )]
+        for quantity, price in ALIAS_STAR_PRICES.items()
+    ]
+    if buttons:
+        package_buttons.append(buttons)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=package_buttons)
     return text, keyboard
 
 
@@ -2934,6 +3109,7 @@ async def on_startup(bot: Bot):
     await bot.set_webhook(
         url=f"{render_url}{WEBHOOK_PATH}",
         secret_token=WEBHOOK_SECRET,
+        allowed_updates=dp.resolve_used_update_types(),
     )
 
     logging.info("ANON webhook установлен")
@@ -3057,6 +3233,7 @@ async def main():
         dispatcher=dp,
         bot=bot,
         secret_token=WEBHOOK_SECRET,
+        handle_in_background=False,
     )
 
     webhook_handler.register(app, path=WEBHOOK_PATH)
