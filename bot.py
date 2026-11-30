@@ -586,7 +586,8 @@ async def receive_alias_message(
         )
         return
 
-    await state.update_data(alias_message_text=text)
+    preview_id = secrets.token_urlsafe(9)
+    await state.update_data(alias_message_text=text, alias_preview_id=preview_id)
 
 
     keyboard = InlineKeyboardMarkup(
@@ -594,13 +595,13 @@ async def receive_alias_message(
             [
                 InlineKeyboardButton(
                     text="✅ Отправить",
-                    callback_data="confirm_alias_send"
+                    callback_data=f"confirm_alias_send:{preview_id}"
                 )
             ],
             [
                 InlineKeyboardButton(
                     text="❌ Отмена",
-                    callback_data="cancel_alias_send"
+                    callback_data=f"cancel_alias_send:{preview_id}"
                 )
             ]
         ]
@@ -616,11 +617,19 @@ async def receive_alias_message(
 
 
 # Отмена отправки сообщения с псевдонимом
-@dp.callback_query(lambda callback: callback.data == "cancel_alias_send")
+@dp.callback_query(
+    lambda callback: (callback.data or "").partition(":")[0] == "cancel_alias_send"
+)
 async def cancel_alias_send(
     callback: CallbackQuery,
     state: FSMContext
 ):
+    data = await state.get_data()
+    preview_id = callback.data.partition(":")[2]
+    if not preview_id or preview_id != data.get("alias_preview_id"):
+        await callback.answer("Этот предпросмотр устарел.", show_alert=True)
+        return
+
     await state.clear()
 
     await callback.message.edit_text(
@@ -633,13 +642,17 @@ async def cancel_alias_send(
 
 # Подтверждение отправки сообщения с псевдонимом
 @dp.callback_query(
-    lambda callback: callback.data == "confirm_alias_send"
+    lambda callback: (callback.data or "").partition(":")[0] == "confirm_alias_send"
 )
 async def confirm_alias_send(
     callback: CallbackQuery,
     state: FSMContext
 ):
     data = await state.get_data()
+    preview_id = callback.data.partition(":")[2]
+    if not preview_id or preview_id != data.get("alias_preview_id"):
+        await callback.answer("Этот предпросмотр устарел.", show_alert=True)
+        return
 
     alias = data.get("alias")
     alias_message_text = data.get("alias_message_text")
