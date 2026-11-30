@@ -14,7 +14,7 @@ nav button,.actions button{padding-inline:12px}
 <main>
 <h1>Открытка</h1>
 <canvas id="card" width="900" height="600" aria-label="Предпросмотр открытки"></canvas>
-<small>Свайп по фону листает страницы. Перетащи текст одним пальцем или измени размер двумя.</small>
+<small>Свайп по фону листает страницы. Коснись текста или картинки: верхняя ручка перемещает, нижняя меняет размер. Можно двигать одним пальцем и масштабировать двумя.</small>
 <nav aria-label="Страницы открытки">
 <button id="previous" type="button" aria-label="Предыдущая страница">‹</button>
 <span id="pageNumber" aria-live="polite"></span>
@@ -67,7 +67,7 @@ const newBlock = (ink = '#342447', y = 430) => ({
 });
 const newPage = (preset = 'sun') => ({
   template: preset, background: presets[preset][0], zoom: 100, offsetX: 0, offsetY: 0,
-  blocks: [newBlock()], selected: 0,
+  blocks: [newBlock()], selected: 0, selectedImage: false,
 });
 const pages = [newPage()];
 let pageIndex = 0;
@@ -115,6 +115,83 @@ function textLayout(ctx, layer) {
   return {lines, width, height, lineHeight, left: layer.x - width / 2, top: layer.y - height / 2};
 }
 
+function artworkLayout(surface) {
+  const art = surface.artwork;
+  const hasText = surface.blocks.some(layer => layer.caption.trim());
+  const artHeight = hasText ? 250 : 500;
+  const scale = Math.min(760 / art.width, artHeight / art.height) * surface.zoom / 100;
+  const width = art.width * scale;
+  const height = art.height * scale;
+  return {
+    width, height, artHeight, clipBottom: hasText ? 295 : 568,
+    left: (900 - width) / 2 + surface.offsetX,
+    top: (hasText ? 160 : 300) - height / 2 + surface.offsetY * artHeight / 200,
+  };
+}
+
+function targetBounds(target) {
+  if (target !== 'image') return textLayout(canvasContext, target);
+  const {left, top, width, height, clipBottom} = artworkLayout(page());
+  const x = Math.max(left, 32);
+  const y = Math.max(top, 32);
+  return {
+    left: x, top: y, width: Math.max(0, Math.min(left + width, 868) - x),
+    height: Math.max(0, Math.min(top + height, clipBottom) - y),
+  };
+}
+
+function selectionHandles(bounds) {
+  const radius = clamp(16 * 900 / Math.max(1, card.getBoundingClientRect().width), 24, 55);
+  const x = clamp(bounds.left + bounds.width, radius + 4, 896 - radius);
+  const center = clamp(bounds.top + bounds.height / 2, radius * 2 + 8, 592 - radius * 2);
+  const top = clamp(Math.min(bounds.top, center - radius - 4), radius + 4, center - radius - 4);
+  const bottom = clamp(Math.max(bounds.top + bounds.height, center + radius + 4),
+    center + radius + 4, 596 - radius);
+  return {radius, move: {x, y: top}, scale: {x, y: bottom}};
+}
+
+function drawHandle(ctx, position, radius, diagonal) {
+  ctx.save();
+  ctx.translate(position.x, position.y);
+  ctx.fillStyle = '#44378b';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(2, radius / 9);
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  const directions = diagonal ? [-Math.PI / 4, 3 * Math.PI / 4]
+    : [0, Math.PI / 2, Math.PI, 3 * Math.PI / 2];
+  for (const angle of directions) {
+    ctx.save();
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(radius * 0.57, 0);
+    ctx.lineTo(radius * 0.32, -radius * 0.23);
+    ctx.moveTo(radius * 0.57, 0);
+    ctx.lineTo(radius * 0.32, radius * 0.23);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawSelection(ctx, target) {
+  const bounds = targetBounds(target);
+  const {left, top, width, height} = bounds;
+  const handles = selectionHandles(bounds);
+  ctx.save();
+  ctx.strokeStyle = '#6955ca';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([8, 6]);
+  ctx.strokeRect(left, top, width, height);
+  ctx.restore();
+  drawHandle(ctx, handles.move, handles.radius, false);
+  drawHandle(ctx, handles.scale, handles.radius, true);
+}
+
 function draw(ctx, surface, showSelection = false) {
   const [, accent, symbol] = presets[surface.template];
   ctx.fillStyle = surface.background;
@@ -124,18 +201,13 @@ function draw(ctx, surface, showSelection = false) {
   ctx.strokeRect(25, 25, 850, 550);
   ctx.textBaseline = 'middle';
   const hasText = surface.blocks.some(layer => layer.caption.trim());
-  const artHeight = hasText ? 250 : 500;
   if (surface.artwork) {
-    const art = surface.artwork;
-    const scale = Math.min(760 / art.width, artHeight / art.height) * surface.zoom / 100;
-    const width = art.width * scale;
-    const height = art.height * scale;
+    const {left, top, width, height, clipBottom} = artworkLayout(surface);
     ctx.save();
     ctx.beginPath();
-    ctx.rect(32, 32, 836, hasText ? 263 : 536);
+    ctx.rect(32, 32, 836, clipBottom - 32);
     ctx.clip();
-    ctx.drawImage(art, (900 - width) / 2 + surface.offsetX,
-      (hasText ? 160 : 300) - height / 2 + surface.offsetY * artHeight / 200, width, height);
+    ctx.drawImage(surface.artwork, left, top, width, height);
     ctx.restore();
   } else if (symbol) {
     ctx.fillStyle = accent;
@@ -145,7 +217,7 @@ function draw(ctx, surface, showSelection = false) {
   }
 
   let fits = true;
-  surface.blocks.forEach((layer, index) => {
+  surface.blocks.forEach(layer => {
     if (!layer.caption.trim()) return;
     const bounds = textLayout(ctx, layer);
     const {left, top, width, height, lines, lineHeight} = bounds;
@@ -155,14 +227,11 @@ function draw(ctx, surface, showSelection = false) {
     lines.forEach((line, i) => ctx.fillText(line, left + inset, top + lineHeight * (i + 0.5)));
     const visible = left >= 0 && top >= 0 && left + width <= 900 && top + height <= 600;
     fits = fits && visible;
-    if (showSelection && index === surface.selected) {
-      ctx.save();
-      ctx.strokeStyle = visible ? '#7966d3' : '#de3d4b';
-      ctx.setLineDash([8, 6]);
-      ctx.strokeRect(left - 5, top - 5, width + 10, height + 10);
-      ctx.restore();
-    }
   });
+  if (showSelection) {
+    const target = surface.selectedImage && surface.artwork ? 'image' : surface.blocks[surface.selected];
+    if (target === 'image' || target?.caption.trim()) drawSelection(ctx, target);
+  }
   return fits;
 }
 
@@ -224,6 +293,7 @@ addText.addEventListener('click', () => {
   const y = Math.min(510, 90 + page().blocks.length * 66);
   page().blocks.push(newBlock(page().template === 'stars' ? '#ffffff' : '#342447', y));
   page().selected = page().blocks.length - 1;
+  page().selectedImage = false;
   syncText();
   caption.focus();
 });
@@ -235,12 +305,14 @@ removeText.addEventListener('click', () => {
 });
 textBlock.addEventListener('change', () => {
   page().selected = Number(textBlock.value);
+  page().selectedImage = false;
   syncText();
 });
 
 for (const control of [background, zoom, offsetX, offsetY]) {
   control.addEventListener('input', () => {
     page()[control.id] = control.type === 'range' ? Number(control.value) : control.value;
+    if (control !== background) page().selectedImage = true;
     refresh();
   });
 }
@@ -248,6 +320,7 @@ for (const control of [caption, ink, size, style, alignment]) {
   control.addEventListener('input', () => {
     if (!block()) return;
     block()[control.id] = control === size ? Number(control.value) : control.value;
+    page().selectedImage = false;
     refresh();
   });
 }
@@ -272,6 +345,7 @@ image.addEventListener('change', async () => {
     if (current !== selection) { bitmap.close(); return; }
     page().artwork?.close();
     page().artwork = bitmap;
+    page().selectedImage = true;
     for (const control of [zoom, offsetX, offsetY]) {
       control.value = control.defaultValue;
       page()[control.id] = Number(control.value);
@@ -286,6 +360,7 @@ remove.addEventListener('click', () => {
   selection++;
   page().artwork?.close();
   delete page().artwork;
+  page().selectedImage = false;
   image.value = '';
   imageControls.hidden = true;
   refresh();
@@ -305,12 +380,24 @@ function touchGeometry() {
           distance: Math.hypot(first.x - second.x, first.y - second.y)};
 }
 function resetGestureOrigin() {
-  const geometry = touchGeometry();
-  gesture.origin = geometry;
-  if (gesture.layer) {
-    const {x, y, size: fontSize} = gesture.layer;
-    gesture.base = {x, y, size: fontSize};
+  gesture.origin = touchGeometry();
+  const target = gesture.target;
+  if (target === 'image') {
+    const {offsetX, offsetY, zoom} = page();
+    gesture.base = {x: offsetX, y: offsetY, size: zoom};
+    gesture.artHeight = artworkLayout(page()).artHeight;
+  } else if (target) {
+    gesture.base = {x: target.x, y: target.y, size: target.size};
   }
+  if (target) {
+    const {width, height} = targetBounds(target);
+    gesture.diagonal = Math.max(60, (width + height) / 2);
+  }
+}
+function contains(bounds, position, padding = 0) {
+  const {left, top, width, height} = bounds;
+  return position.x >= left - padding && position.x <= left + width + padding
+    && position.y >= top - padding && position.y <= top + height + padding;
 }
 card.addEventListener('pointerdown', event => {
   if (uploading || pointers.size >= 2) return;
@@ -318,35 +405,68 @@ card.addEventListener('pointerdown', event => {
   pointers.set(event.pointerId, position);
   card.setPointerCapture(event.pointerId);
   if (!gesture) {
-    const layers = page().blocks;
-    const index = layers.findLastIndex(layer => {
-      if (!layer.caption.trim()) return false;
-      const {left, top, width, height} = textLayout(canvasContext, layer);
-      return position.x >= left - 18 && position.x <= left + width + 18
-        && position.y >= top - 18 && position.y <= top + height + 18;
-    });
-    gesture = {layer: layers[index], swipe: index === -1};
-    if (index !== -1) {
-      page().selected = index;
+    const selected = page().selectedImage ? 'image' : block();
+    let target;
+    let mode;
+    if ((selected === 'image' && page().artwork) || selected?.caption?.trim()) {
+      const handles = selectionHandles(targetBounds(selected));
+      for (const name of ['move', 'scale']) {
+        const handle = handles[name];
+        if (Math.hypot(position.x - handle.x, position.y - handle.y) <= handles.radius) {
+          target = selected;
+          mode = name;
+          break;
+        }
+      }
+    }
+    if (!target) {
+      target = page().blocks.findLast(layer =>
+        layer.caption.trim() && contains(targetBounds(layer), position, 18));
+      if (!target && page().artwork && contains(targetBounds('image'), position)) target = 'image';
+      mode = target ? 'direct' : 'swipe';
+    }
+    gesture = {target, mode};
+    if (target) {
+      page().selectedImage = target === 'image';
+      if (target !== 'image') page().selected = page().blocks.indexOf(target);
       syncText();
     }
   } else {
-    gesture.swipe = false;
-    if (!gesture.layer) gesture.layer = block();
+    if (!gesture.target) {
+      gesture.target = page().selectedImage && page().artwork ? 'image' : block();
+    }
+    gesture.mode = 'direct';
   }
   resetGestureOrigin();
 });
 card.addEventListener('pointermove', event => {
   if (!pointers.has(event.pointerId)) return;
   pointers.set(event.pointerId, point(event));
-  const {layer, origin, base} = gesture;
-  if (!layer) return;
+  const {target, mode, origin, base, artHeight, diagonal} = gesture;
+  if (!target) return;
   const current = touchGeometry();
-  layer.x = clamp(base.x + current.x - origin.x, 10, 890);
-  layer.y = clamp(base.y + current.y - origin.y, 10, 590);
-  if (origin.distance > 0 && current.distance > 0) {
-    layer.size = clamp(Math.round(base.size * current.distance / origin.distance), 12, 128);
-    size.value = layer.size;
+  const dx = current.x - origin.x;
+  const dy = current.y - origin.y;
+  let factor = 1;
+  if (mode === 'scale') factor += (dx + dy) / diagonal;
+  else if (mode === 'direct' && origin.distance > 0) factor = current.distance / origin.distance;
+
+  if (target === 'image') {
+    if (mode !== 'scale') {
+      page().offsetX = clamp(Math.round(base.x + dx), -380, 380);
+      page().offsetY = clamp(Math.round(base.y + dy * 200 / artHeight), -100, 100);
+      offsetX.value = page().offsetX;
+      offsetY.value = page().offsetY;
+    }
+    page().zoom = clamp(Math.round(base.size * factor), 25, 180);
+    zoom.value = page().zoom;
+  } else {
+    if (mode !== 'scale') {
+      target.x = clamp(base.x + dx, 10, 890);
+      target.y = clamp(base.y + dy, 10, 590);
+    }
+    target.size = clamp(Math.round(base.size * factor), 12, 128);
+    size.value = target.size;
   }
   refresh();
 });
@@ -358,7 +478,7 @@ function endPointer(event) {
   }
   const ended = gesture;
   gesture = undefined;
-  if (event.type !== 'pointerup' || !ended.swipe) return;
+  if (event.type !== 'pointerup' || ended.mode !== 'swipe') return;
   const {x, y} = point(event);
   const dx = x - ended.origin.x;
   if (Math.abs(dx) > 100 && Math.abs(dx) > Math.abs(y - ended.origin.y) * 1.5) {
