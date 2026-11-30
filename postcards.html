@@ -21,7 +21,11 @@ nav button,.actions button{padding-inline:12px}
 <button id="next" type="button" aria-label="Следующая страница">›</button>
 <button id="addPage" type="button">+ Страница</button>
 </nav>
-<div class="actions"><button id="removePage" type="button">Удалить страницу</button></div>
+<div class="actions">
+<button id="movePageEarlier" type="button">← Страницу раньше</button>
+<button id="movePageLater" type="button">Страницу позже →</button>
+<button id="removePage" type="button">Удалить страницу</button>
+</div>
 <label>Шаблон<select id="template"><option value="sun">Солнечный привет</option><option value="heart">Тёплые слова</option><option value="stars">Звёздное небо</option><option value="blank">Чистый фон</option></select></label>
 <label>Своя картинка<input id="image" type="file" accept="image/*"></label>
 <section id="imageControls" hidden>
@@ -53,6 +57,7 @@ const {
   card, template, image, imageControls, zoom, offsetX, offsetY, remove,
   background, ink, caption, size, style, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
+  movePageEarlier, movePageLater,
 } = elements;
 const presets = {
   sun: ['#ffe5ae', '#a65014', '☀'],
@@ -272,9 +277,21 @@ function goTo(index) {
   next.disabled = index === pages.length - 1;
   addPage.disabled = pages.length >= MAX_PAGES;
   removePage.disabled = pages.length === 1;
+  movePageEarlier.disabled = index === 0;
+  movePageLater.disabled = index === pages.length - 1;
   syncText();
 }
 
+function movePage(step) {
+  const destination = pageIndex + step;
+  if (uploading || destination < 0 || destination >= pages.length) return;
+  const [moved] = pages.splice(pageIndex, 1);
+  pages.splice(destination, 0, moved);
+  goTo(destination);
+}
+
+movePageEarlier.addEventListener('click', () => movePage(-1));
+movePageLater.addEventListener('click', () => movePage(1));
 previous.addEventListener('click', () => goTo(pageIndex - 1));
 next.addEventListener('click', () => goTo(pageIndex + 1));
 addPage.addEventListener('click', () => {
