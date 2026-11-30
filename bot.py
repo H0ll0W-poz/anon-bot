@@ -587,6 +587,55 @@ async def reply_to_payment_support(message: Message, command: CommandObject):
     await message.answer("Ответ отправлен покупателю.")
 
 
+@dp.message(Command("claim_owner_credits"), F.chat.type == "private")
+async def claim_owner_credits(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("Команда доступна владельцу ANON.")
+        return
+
+    async with db_pool.acquire() as connection:
+        async with connection.transaction():
+            wallet = await connection.fetchrow(
+                "SELECT telegram_id FROM users WHERE telegram_id = $1 FOR UPDATE",
+                ADMIN_ID,
+            )
+            if wallet:
+                grants = await connection.fetch(
+                    """
+                    INSERT INTO wallet_transactions
+                        (telegram_id, item_type, amount, operation, payment_id, description)
+                    VALUES
+                        ($1, 'alias_message', 1000, 'admin_grant', $2, 'Начисление владельцу ANON'),
+                        ($1, 'postcard', 1000, 'admin_grant', $3, 'Начисление владельцу ANON')
+                    ON CONFLICT (payment_id) DO NOTHING
+                    RETURNING item_type
+                    """,
+                    ADMIN_ID,
+                    f"owner_grant_1000:{ADMIN_ID}:alias",
+                    f"owner_grant_1000:{ADMIN_ID}:postcard",
+                )
+                if grants:
+                    granted_types = {grant["item_type"] for grant in grants}
+                    await connection.execute(
+                        """
+                        UPDATE users
+                        SET alias_messages_balance = alias_messages_balance + $2,
+                            postcards_balance = postcards_balance + $3
+                        WHERE telegram_id = $1
+                        """,
+                        ADMIN_ID,
+                        1000 if "alias_message" in granted_types else 0,
+                        1000 if "postcard" in granted_types else 0,
+                    )
+
+    if not wallet:
+        await message.answer("Сначала открой кошелёк командой /start.")
+    elif not grants:
+        await message.answer("Это начисление уже проведено. Проверь историю кошелька.")
+    else:
+        await message.answer("✅ В кошелёк начислены 1000 сообщений с псевдонимом и 1000 открыток.")
+
+
 @dp.message(CommandStart())
 async def start_handler(
     message: Message,
@@ -3413,6 +3462,7 @@ async def wallet_page(user_id: int, page: int):
 
         operation_names = {
             "purchase": "Покупка",
+            "admin_grant": "Начисление владельцу",
             "referral_reward": "Реферальная награда",
             "spend": "Использование",
             "refund": "Возврат"
