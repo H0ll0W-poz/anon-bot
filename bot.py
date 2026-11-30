@@ -5,6 +5,7 @@ import os
 import secrets
 import asyncpg
 from datetime import datetime
+from urllib.parse import urlencode
 
 from dotenv import load_dotenv
 from aiohttp import web
@@ -2903,9 +2904,21 @@ async def profile_handler(message: Message):
             "Приглашай друзей, чтобы открыть новые возможности!"
         )
 
-    profile_link = (
-        f"https://t.me/{bot_username}?start={profile['ref_code']}"
-    )
+    share_keyboard = None
+    profile_link_text = "Персональная ссылка пока недоступна. Попробуй открыть /start."
+    if bot_username and profile["ref_code"]:
+        profile_link = f"https://t.me/{bot_username}?start={profile['ref_code']}"
+        share_query = urlencode({
+            "url": profile_link,
+            "text": "Напиши мне анонимно в ANON",
+        })
+        share_keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="↗️ Поделиться ссылкой",
+                url=f"https://t.me/share/url?{share_query}",
+            )
+        ]])
+        profile_link_text = f"🔗 Твоя персональная ссылка:\n{profile_link}"
 
     profile_bio = profile["profile_bio"]
 
@@ -2930,8 +2943,8 @@ async def profile_handler(message: Message):
         f"💬 Активных диалогов: {stats['active_dialogs']}\n"
         f"🚫 Заблокировано пользователей: {stats['blocked_users']}\n\n"
         f"👥 Приглашено рефералов: {stats['referrals']}\n\n"
-        "🔗 Твоя персональная ссылка:\n"
-        f"{profile_link}"
+        f"{profile_link_text}",
+        reply_markup=share_keyboard
     )
 
 
