@@ -1003,7 +1003,7 @@ async def open_shared_postcard(message: Message, token: str):
         photos = await connection.fetchval(
             """
             SELECT photos FROM postcard_shares AS card
-            WHERE token = $1 AND NOT EXISTS (
+            WHERE token = $1 AND card.enabled AND NOT EXISTS (
                 SELECT 1 FROM user_blocks
                 WHERE blocker_id = $2 AND blocked_id = card.owner_id
             )
@@ -1048,10 +1048,14 @@ async def create_postcard_share(callback: CallbackQuery, state: FSMContext):
                         await callback.answer("Отправка открыток недоступна.", show_alert=True)
                         return
 
-                    token = await connection.fetchval(
-                        "SELECT token FROM postcard_shares WHERE owner_id = $1 AND preview = $2",
+                    saved = await connection.fetchrow(
+                        "SELECT token, enabled FROM postcard_shares WHERE owner_id = $1 AND preview = $2",
                         owner_id, preview,
                     )
+                    if saved and not saved["enabled"]:
+                        await callback.answer("Ссылка закрыта. Открой её в кошельке.", show_alert=True)
+                        return
+                    token = saved["token"] if saved else None
                     if token is None:
                         if action == "postcard_resend":
                             await callback.answer("Ссылка на открытку недоступна.", show_alert=True)
@@ -3633,7 +3637,7 @@ async def wallet_page_handler(callback: CallbackQuery):
 
 
 @dp.callback_query(F.data == "wallet_postcard_links", F.message.chat.type == "private")
-async def wallet_postcard_links(callback: CallbackQuery):
+async def wallet_postcard_links(callback: CallbackQuery, *, refresh: bool = False):
     if not bot_username:
         await callback.answer("Бот ещё запускается. Попробуй позже.", show_alert=True)
         return
@@ -3642,7 +3646,7 @@ async def wallet_postcard_links(callback: CallbackQuery):
     async with db_pool.acquire() as connection:
         cards = await connection.fetch(
             """
-            SELECT card.token, card.preview, cardinality(card.photos) AS pages
+            SELECT card.token, card.preview, card.enabled, cardinality(card.photos) AS pages
             FROM postcard_shares AS card
             JOIN wallet_transactions AS debit
               ON debit.telegram_id = card.owner_id
@@ -3664,16 +3668,52 @@ async def wallet_postcard_links(callback: CallbackQuery):
     buttons = []
     for index, card in enumerate(cards, start=1):
         link = f"https://t.me/{bot_username}?start=card_{card['token']}"
-        lines.append(f"{index}. Страниц: {card['pages']}\n{link}")
-        buttons.append([InlineKeyboardButton(
-            text=f"↗️ Поделиться открыткой №{index}",
-            callback_data=f"postcard_resend:{card['preview']}",
-        )])
-    await callback.message.answer(
+        status = "Открыта" if card["enabled"] else "Закрыта"
+        lines.append(f"{index}. {status} · страниц: {card['pages']}\n{link}")
+        if card["enabled"]:
+            buttons.append([
+                InlineKeyboardButton(
+                    text=f"↗️ Поделиться №{index}", callback_data=f"postcard_resend:{card['preview']}",
+                ),
+                InlineKeyboardButton(
+                    text=f"Закрыть №{index}", callback_data=f"postcard_close:{card['preview']}",
+                ),
+            ])
+        else:
+            buttons.append([InlineKeyboardButton(
+                text=f"Открыть ссылку №{index}", callback_data=f"postcard_reopen:{card['preview']}",
+            )])
+    respond = callback.message.edit_text if refresh else callback.message.answer
+    await respond(
         "\n\n".join(lines),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
+
+
+@dp.callback_query(
+    F.data.startswith(("postcard_close:", "postcard_reopen:")),
+    F.message.chat.type == "private",
+)
+async def set_postcard_link_access(callback: CallbackQuery):
+    action, _, preview = callback.data.partition(":")
+    enabled = action == "postcard_reopen"
+    async with db_pool.acquire() as connection:
+        updated = await connection.fetchval(
+            """
+            UPDATE postcard_shares SET enabled = $3
+            WHERE owner_id = $1 AND preview = $2 AND enabled IS DISTINCT FROM $3
+            RETURNING enabled
+            """,
+            callback.from_user.id,
+            preview,
+            enabled,
+        )
+    if updated is None:
+        await callback.answer("Настройка уже применена или ссылка недоступна.", show_alert=True)
+        return
+
+    await wallet_postcard_links(callback, refresh=True)
 
 
 async def wallet_page(user_id: int, page: int):
@@ -3892,6 +3932,10 @@ async def main():
                 photos TEXT[] NOT NULL,
                 PRIMARY KEY (owner_id, preview)
             )
+        """)
+        await connection.execute("""
+            ALTER TABLE postcard_shares
+            ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE
         """)
 
     logging.info("Таблица пользователей готова")
