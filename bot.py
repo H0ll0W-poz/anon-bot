@@ -757,6 +757,7 @@ async def start_handler(
 
     if result["is_new"]:
         link = f"https://t.me/{bot_username}?start={result['ref_code']}" if bot_username else None
+        link_hint = f"🔗 Твоя анонимная ссылка:\n{link}" if link else "Твоя анонимная ссылка есть в профиле."
         await message.answer(
             "💜 Добро пожаловать в Moodly!\n\n"
             "Твоё пространство для анонимного общения, искренних эмоций и тайных признаний.\n\n"
