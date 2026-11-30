@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from aiohttp import web
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import CommandStart
 from aiogram.filters.command import CommandObject
 from aiogram.types import (
@@ -879,13 +880,15 @@ async def confirm_alias_send(
 
 
 
-    await callback.answer("Сообщение сохранено")
-    await callback.message.edit_reply_markup(
-        reply_markup=None
-    )
-    await callback.message.answer(
-        "⏳ Отправляем сообщение..."
-    )
+    try:
+        await callback.answer("Отправляем сообщение…")
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramAPIError:
+        logging.warning(
+            "Не удалось обновить предпросмотр отправки %s",
+            message_id,
+            exc_info=True,
+        )
 
 
     try:
@@ -3065,7 +3068,8 @@ async def main():
         await connection.execute("""
             ALTER TABLE messages
             ADD COLUMN IF NOT EXISTS dialog_id BIGINT
-            REFERENCES dialogs(id)
+            REFERENCES dialogs(id),
+            ADD COLUMN IF NOT EXISTS sender_alias TEXT
         """)
 
     app = web.Application()
