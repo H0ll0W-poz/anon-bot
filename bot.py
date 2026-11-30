@@ -229,7 +229,7 @@ main_menu = ReplyKeyboardMarkup(
 )
 
 
-# Меню после перехода по ссылке
+# Меню после выбора получателя
 anonymous_message_menu = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="✉️ Написать анонимно")],
@@ -404,6 +404,7 @@ async def begin_username_search(
     message: Message,
     state: FSMContext
 ):
+    await state.clear()
     await state.set_state(SendMessageState.waiting_for_username)
 
     await message.answer(
@@ -458,7 +459,8 @@ async def receive_username(
 
     await message.answer(
         "✅ Пользователь найден!\n\n"
-        "✍️ Теперь напиши анонимное сообщение:"
+        "✍️ Напиши анонимное сообщение или выбери «🎭 С псевдонимом».",
+        reply_markup=anonymous_message_menu
     )
 
 # Начало написания анонимного сообщения
