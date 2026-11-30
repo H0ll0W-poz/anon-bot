@@ -26,6 +26,7 @@ nav button,.actions button{padding-inline:12px}
 <button id="movePageLater" type="button">Страницу позже →</button>
 <button id="duplicatePage" type="button">Копировать страницу</button>
 <button id="removePage" type="button">Удалить страницу</button>
+<button id="restorePage" type="button" hidden>Вернуть удалённую страницу</button>
 </div>
 <label>Шаблон<select id="template"><option value="sun">Солнечный привет</option><option value="heart">Тёплые слова</option><option value="stars">Звёздное небо</option><option value="blank">Чистый фон</option></select></label>
 <label>Своя картинка<input id="image" type="file" accept="image/*"></label>
@@ -58,7 +59,7 @@ const {
   card, template, image, imageControls, zoom, offsetX, offsetY, remove,
   background, ink, caption, size, style, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
-  movePageEarlier, movePageLater, duplicatePage,
+  movePageEarlier, movePageLater, duplicatePage, restorePage,
 } = elements;
 const presets = {
   sun: ['#ffe5ae', '#a65014', '☀'],
@@ -79,6 +80,7 @@ const pages = [newPage()];
 let pageIndex = 0;
 let selection = 0;
 let uploading = false;
+let deletedPage;
 const page = () => pages[pageIndex];
 const block = () => page().blocks[page().selected];
 const canvasContext = card.getContext('2d');
@@ -279,6 +281,8 @@ function goTo(index) {
   addPage.disabled = pages.length >= MAX_PAGES;
   duplicatePage.disabled = pages.length >= MAX_PAGES;
   removePage.disabled = pages.length === 1;
+  restorePage.hidden = !deletedPage;
+  restorePage.disabled = pages.length >= MAX_PAGES;
   movePageEarlier.disabled = index === 0;
   movePageLater.disabled = index === pages.length - 1;
   syncText();
@@ -310,14 +314,25 @@ duplicatePage.addEventListener('click', () => {
 });
 
 function releaseUnusedArtwork(artwork) {
-  if (artwork && !pages.some(surface => surface.artwork === artwork)) artwork.close();
+  if (artwork && deletedPage?.surface.artwork !== artwork
+      && !pages.some(surface => surface.artwork === artwork)) artwork.close();
 }
 
 removePage.addEventListener('click', () => {
   if (uploading || pages.length === 1) return;
+  const previousDeletion = deletedPage;
   const [removed] = pages.splice(pageIndex, 1);
-  releaseUnusedArtwork(removed.artwork);
+  deletedPage = {surface: removed, index: pageIndex};
+  releaseUnusedArtwork(previousDeletion?.surface.artwork);
   goTo(Math.min(pageIndex, pages.length - 1));
+});
+restorePage.addEventListener('click', () => {
+  if (uploading || !deletedPage || pages.length >= MAX_PAGES) return;
+  const {surface, index} = deletedPage;
+  deletedPage = undefined;
+  const destination = Math.min(index, pages.length);
+  pages.splice(destination, 0, surface);
+  goTo(destination);
 });
 addText.addEventListener('click', () => {
   if (page().blocks.length >= MAX_BLOCKS) return;
