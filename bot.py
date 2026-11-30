@@ -33,6 +33,8 @@ from aiogram.types import (
     InlineKeyboardButton,
     BufferedInputFile,
     InputMediaPhoto,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
     WebAppInfo,
     LabeledPrice,
     PreCheckoutQuery,
@@ -286,7 +288,7 @@ main_menu = ReplyKeyboardMarkup(
             KeyboardButton(text="👛 Мой кошелёк"),
             KeyboardButton(text="⚙️ Настройки"),
         ],
-        [KeyboardButton(text="💌 Отправить открытку")],
+        [KeyboardButton(text="💌 Отправить открытку"), KeyboardButton(text="↗️ Открытка в личку")],
     ],
     resize_keyboard=True,
 )
@@ -658,6 +660,10 @@ async def start_handler(
 
     await state.clear()
 
+    if ref_code and ref_code.startswith("card_") and len(ref_code) == 37:
+        await open_shared_postcard(message, ref_code.removeprefix("card_"))
+        return
+
     # Переход по персональной ссылке
     if ref_code:
         async with db_pool.acquire() as connection:
@@ -851,6 +857,15 @@ async def begin_postcard(message: Message, state: FSMContext):
         await begin_username_search(message, state, postcard_username_search=True)
         return
 
+    await open_postcard_editor(message, state, recipient_id)
+
+
+@dp.message(F.text == "↗️ Открытка в личку", F.chat.type == "private")
+async def begin_postcard_share(message: Message, state: FSMContext):
+    await open_postcard_editor(message, state, recipient_id=None)
+
+
+async def open_postcard_editor(message: Message, state: FSMContext, recipient_id: int | None):
     await state.clear()
     draft = secrets.token_urlsafe(9)
     await state.set_data({"recipient_id": recipient_id, "postcard_draft": draft})
@@ -929,7 +944,8 @@ async def submit_postcard(request: web.Request):
 
     draft = request.query.get("draft", "")
     state = dp.fsm.get_context(bot=bot, chat_id=user_id, user_id=user_id)
-    if not draft or draft != (await state.get_data()).get("postcard_draft"):
+    draft_data = await state.get_data()
+    if not draft or draft != draft_data.get("postcard_draft"):
         raise web.HTTPConflict(text="Черновик устарел. Открой редактор заново.")
 
     try:
@@ -938,8 +954,11 @@ async def submit_postcard(request: web.Request):
         raise web.HTTPBadRequest(text="Не удалось прочитать страницы открытки.")
 
     preview = secrets.token_urlsafe(9)
+    sharing = draft_data.get("recipient_id") is None
+    send_action = "postcard_share" if sharing else "postcard_send"
+    send_label = "↗️ Отправить в личку · 1 💌" if sharing else "✅ Отправить · 1 💌"
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="✅ Отправить · 1 💌", callback_data=f"postcard_send:{preview}"),
+        InlineKeyboardButton(text=send_label, callback_data=f"{send_action}:{preview}"),
         InlineKeyboardButton(text="❌ Отмена", callback_data=f"postcard_cancel:{preview}"),
     ]])
 
@@ -972,6 +991,172 @@ async def postcard_editor(request: web.Request):
     return web.FileResponse(Path(__file__).with_name("postcards.html"))
 
 
+async def open_shared_postcard(message: Message, token: str):
+    if message.chat.type != "private":
+        await message.answer("Открой ссылку на открытку в личном чате с ANON.")
+        return
+
+    async with db_pool.acquire() as connection:
+        photos = await connection.fetchval(
+            """
+            SELECT photos FROM postcard_shares AS card
+            WHERE token = $1 AND NOT EXISTS (
+                SELECT 1 FROM user_blocks
+                WHERE blocker_id = $2 AND blocked_id = card.owner_id
+            )
+            """,
+            token,
+            message.from_user.id,
+        )
+    if not photos:
+        await message.answer("Открытка недоступна.")
+        return
+
+    caption = "💌 Тебе прислали открытку!"
+    if len(photos) == 1:
+        await message.answer_photo(photos[0], caption=caption)
+    else:
+        await bot.send_media_group(message.chat.id, postcard_album(photos, caption))
+
+
+@dp.callback_query(F.data.startswith("postcard_share:"), F.message.chat.type == "private")
+async def create_postcard_share(callback: CallbackQuery, state: FSMContext):
+    preview = callback.data.removeprefix("postcard_share:")
+    owner_id = callback.from_user.id
+    if not bot_username:
+        await callback.answer("Бот ещё запускается. Попробуй позже.", show_alert=True)
+        return
+
+    try:
+        async with asyncio.timeout(8):
+            async with db_pool.acquire() as connection:
+                async with connection.transaction():
+                    owner = await connection.fetchrow(
+                        """
+                        SELECT postcards_balance, COALESCE(banned_until > NOW(), FALSE) AS banned
+                        FROM users WHERE telegram_id = $1 FOR UPDATE
+                        """,
+                        owner_id,
+                    )
+                    if not owner or owner["banned"]:
+                        await callback.answer("Отправка открыток недоступна.", show_alert=True)
+                        return
+
+                    token = await connection.fetchval(
+                        "SELECT token FROM postcard_shares WHERE owner_id = $1 AND preview = $2",
+                        owner_id, preview,
+                    )
+                    if token is None:
+                        data = await state.get_data()
+                        photos = data.get("postcard_photos")
+                        if (not preview or preview != data.get("postcard_preview")
+                                or data.get("recipient_id") is not None or not photos):
+                            await callback.answer("Этот предпросмотр устарел.", show_alert=True)
+                            return
+
+                        balance = await connection.fetchval(
+                            """
+                            UPDATE users SET postcards_balance = postcards_balance - 1
+                            WHERE telegram_id = $1 AND postcards_balance > 0
+                            RETURNING postcards_balance
+                            """,
+                            owner_id,
+                        )
+                        if balance is None:
+                            raise InsufficientPostcards
+                        token = secrets.token_urlsafe(24)
+                        await connection.execute(
+                            "INSERT INTO postcard_shares (owner_id, preview, token, photos) VALUES ($1, $2, $3, $4)",
+                            owner_id, preview, token, photos,
+                        )
+                        await connection.execute(
+                            """
+                            INSERT INTO wallet_transactions
+                                (telegram_id, item_type, amount, operation, payment_id, description)
+                            VALUES ($1, 'postcard', 1, 'spend', $2, 'Ссылка на открытку')
+                            """,
+                            owner_id, f"postcard_share:{preview}",
+                        )
+    except InsufficientPostcards:
+        await callback.answer("В кошельке нет открыток. Предпросмотр сохранён.", show_alert=True)
+        return
+    except (TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+        logging.exception("Не удалось подготовить ссылку на открытку")
+        await callback.answer("Не удалось подготовить ссылку. Попробуй ещё раз.", show_alert=True)
+        return
+
+    if (await state.get_data()).get("postcard_preview") == preview:
+        await state.clear()
+
+    link = f"https://t.me/{bot_username}?start=card_{token}"
+    try:
+        await callback.answer()
+    except TelegramAPIError:
+        logging.warning("Не удалось подтвердить нажатие кнопки ссылки на открытку")
+
+    keyboard = None
+    try:
+        prepared = await bot.save_prepared_inline_message(
+            user_id=owner_id,
+            result=InlineQueryResultArticle(
+                id=token,
+                title="Открытка ANON",
+                input_message_content=InputTextMessageContent(
+                    message_text=f"💌 Тебе открытка от ANON!\n{link}",
+                ),
+            ),
+            allow_user_chats=True,
+        )
+        app_url = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
+        params = urlencode({"message": prepared.id})
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="Выбрать личный чат",
+                web_app=WebAppInfo(url=f"{app_url}/postcards/share?{params}"),
+            )
+        ]])
+    except TelegramAPIError:
+        logging.exception("Не удалось открыть выбор чата для ссылки на открытку")
+
+    await callback.message.answer(
+        f"💌 Открытка готова. Эту ссылку можно отправить в личку:\n{link}",
+        reply_markup=keyboard,
+    )
+
+
+async def postcard_share_page(request: web.Request):
+    return web.Response(content_type="text/html", text="""<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Поделиться открыткой ANON</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<body style="font:16px system-ui;padding:20px;background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#242424)">
+<h1>Отправить открытку</h1>
+<button type="button" id="choose" style="font:inherit;padding:12px">Выбрать личный чат</button>
+<p role="status" id="feedback"></p>
+<script>
+const app = window.Telegram?.WebApp;
+const prepared = new URL(location.href).searchParams.get('message');
+const button = document.getElementById('choose');
+const feedback = document.getElementById('feedback');
+app?.ready();
+if (!app?.initData || !prepared || !app.isVersionAtLeast('8.0') || !app.shareMessage) {
+  button.disabled = true;
+  feedback.textContent = 'Если выбор чата недоступен, скопируй ссылку из чата с ANON.';
+} else {
+  button.addEventListener('click', () => {
+    app.shareMessage(prepared, sent => {
+      if (sent) app.close();
+      else feedback.textContent = 'Ссылку также можно скопировать из чата с ANON.';
+    });
+  });
+}
+</script>
+</body>
+</html>""")
+
+
 @dp.callback_query(F.data.startswith(("postcard_send:", "postcard_cancel:")))
 async def finish_postcard(callback: CallbackQuery, state: FSMContext):
     action, _, preview = callback.data.partition(":")
@@ -986,7 +1171,10 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
         return
 
     sender_id = callback.from_user.id
-    recipient_id = data["recipient_id"]
+    recipient_id = data.get("recipient_id")
+    if recipient_id is None:
+        await callback.answer("Выбери «Отправить в личку».", show_alert=True)
+        return
     if sender_id == recipient_id:
         await callback.answer("Нельзя отправить открытку себе.", show_alert=True)
         return
@@ -3640,6 +3828,16 @@ async def main():
             )
         """)
 
+        await connection.execute("""
+            CREATE TABLE IF NOT EXISTS postcard_shares (
+                owner_id BIGINT NOT NULL,
+                preview TEXT NOT NULL,
+                token TEXT UNIQUE NOT NULL,
+                photos TEXT[] NOT NULL,
+                PRIMARY KEY (owner_id, preview)
+            )
+        """)
+
     logging.info("Таблица пользователей готова")
     async with db_pool.acquire() as connection:
         await connection.execute("""
@@ -3699,6 +3897,7 @@ async def main():
 
     app.router.add_get("/", health_check)
     app.router.add_get("/postcards", postcard_editor)
+    app.router.add_get("/postcards/share", postcard_share_page)
     app.router.add_post("/postcards", submit_postcard)
 
     webhook_handler = SimpleRequestHandler(
