@@ -1528,29 +1528,7 @@ async def open_dialog_handler(callback: CallbackQuery):
     dialog_id = int(callback.data.split(":")[1])
     user_id = callback.from_user.id
 
-    async with db_pool.acquire() as connection:
-        user_stats = await connection.fetchrow("""
-            SELECT
-                is_premium,
-                (
-                    SELECT COUNT(*)
-                    FROM users
-                    WHERE referred_by = $1
-                      AND referral_counted = TRUE
-                ) AS referrals
-            FROM users
-            WHERE telegram_id = $1
-        """, user_id)
-
-    referral_count = user_stats["referrals"] if user_stats else 0
-    is_premium = user_stats["is_premium"] if user_stats else False
-
-    if is_premium or referral_count >= 15:
-        history_limit = 500
-    elif referral_count >= 5:
-        history_limit = 100
-    else:
-        history_limit = 50
+    history_limit = 500 if user_id == ADMIN_ID else 50
 
     async with db_pool.acquire() as connection:
         dialog = await connection.fetchrow(
@@ -2251,24 +2229,8 @@ async def receive_dialog_reply(
 # Выбор цвета профиля
 @dp.callback_query(lambda callback: callback.data == "choose_profile_color")
 async def choose_profile_color(callback: CallbackQuery):
-    async with db_pool.acquire() as connection:
-        referrals = await connection.fetchval("""
-            SELECT COUNT(*)
-            FROM users
-            WHERE referred_by = $1
-            AND referral_counted = TRUE
-        """, callback.from_user.id)
-
-        is_premium = await connection.fetchval(
-            "SELECT is_premium FROM users WHERE telegram_id = $1",
-            callback.from_user.id
-        )
-
-    if referrals < 5 and not is_premium:
-        await callback.answer(
-            "🔒 Доступно с 5 рефералов!",
-            show_alert=True
-        )
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Эта настройка недоступна.", show_alert=True)
         return
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -2295,24 +2257,8 @@ async def choose_profile_color(callback: CallbackQuery):
 # Выбор стиля профиля
 @dp.callback_query(lambda callback: callback.data == "choose_profile_style")
 async def choose_profile_style(callback: CallbackQuery):
-    async with db_pool.acquire() as connection:
-        is_premium = await connection.fetchval(
-            "SELECT is_premium FROM users WHERE telegram_id = $1",
-            callback.from_user.id
-        )
-
-        referrals = await connection.fetchval("""
-            SELECT COUNT(*)
-            FROM users
-            WHERE referred_by = $1
-            AND referral_counted = TRUE
-        """, callback.from_user.id)
-
-    if not is_premium and referrals < 15:
-        await callback.answer(
-            "🔒 Стили профиля доступны Premium!",
-            show_alert=True
-        )
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Эта настройка недоступна.", show_alert=True)
         return
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -2344,24 +2290,8 @@ async def choose_profile_style(callback: CallbackQuery):
 
 @dp.callback_query(lambda callback: callback.data == "edit_profile_bio")
 async def edit_profile_bio(callback: CallbackQuery, state: FSMContext):
-    async with db_pool.acquire() as connection:
-        is_premium = await connection.fetchval(
-            "SELECT is_premium FROM users WHERE telegram_id = $1",
-            callback.from_user.id
-        )
-
-        referrals = await connection.fetchval("""
-            SELECT COUNT(*)
-            FROM users
-            WHERE referred_by = $1
-            AND referral_counted = TRUE
-        """, callback.from_user.id)
-
-    if not is_premium and referrals < 15:
-        await callback.answer(
-            "🔒 Персональная подпись доступна Premium!",
-            show_alert=True
-        )
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Эта настройка недоступна.", show_alert=True)
         return
 
     await state.set_state(SendMessageState.waiting_for_bio)
@@ -2374,24 +2304,8 @@ async def edit_profile_bio(callback: CallbackQuery, state: FSMContext):
 
 @dp.callback_query(lambda callback: callback.data == "choose_badge_color")
 async def choose_badge_color(callback: CallbackQuery):
-    async with db_pool.acquire() as connection:
-        is_premium = await connection.fetchval(
-            "SELECT is_premium FROM users WHERE telegram_id = $1",
-            callback.from_user.id
-        )
-
-        referrals = await connection.fetchval("""
-            SELECT COUNT(*)
-            FROM users
-            WHERE referred_by = $1
-            AND referral_counted = TRUE
-        """, callback.from_user.id)
-
-    if not is_premium and referrals < 15:
-        await callback.answer(
-            "🔒 Настройка цвета значка доступна Premium!",
-            show_alert=True
-        )
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Эта настройка недоступна.", show_alert=True)
         return
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -2422,25 +2336,11 @@ async def set_badge_color(callback: CallbackQuery):
         await callback.answer("Неизвестный цвет!", show_alert=True)
         return
 
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Эта настройка недоступна.", show_alert=True)
+        return
+
     async with db_pool.acquire() as connection:
-        is_premium = await connection.fetchval(
-            "SELECT is_premium FROM users WHERE telegram_id = $1",
-            callback.from_user.id
-        )
-
-        referrals = await connection.fetchval("""
-            SELECT COUNT(*)
-            FROM users
-            WHERE referred_by = $1
-            AND referral_counted = TRUE
-        """, callback.from_user.id)
-
-        if not is_premium and referrals < 15:
-            await callback.answer(
-                "🔒 Настройка цвета значка доступна Premium!",
-                show_alert=True
-            )
-            return
 
         await connection.execute("""
             UPDATE users
@@ -2455,6 +2355,11 @@ async def set_badge_color(callback: CallbackQuery):
 
 @dp.message(SendMessageState.waiting_for_bio)
 async def save_profile_bio(message: Message, state: FSMContext):
+    if message.from_user.id != ADMIN_ID:
+        await state.clear()
+        await message.answer("Эта настройка недоступна.")
+        return
+
     if not message.text:
         await message.answer("Отправь текстовую подпись.")
         return
@@ -2491,25 +2396,11 @@ async def set_profile_style(callback: CallbackQuery):
         await callback.answer("Неизвестный стиль!", show_alert=True)
         return
 
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Эта настройка недоступна.", show_alert=True)
+        return
+
     async with db_pool.acquire() as connection:
-        is_premium = await connection.fetchval(
-            "SELECT is_premium FROM users WHERE telegram_id = $1",
-            callback.from_user.id
-        )
-
-        referrals = await connection.fetchval("""
-            SELECT COUNT(*)
-            FROM users
-            WHERE referred_by = $1
-            AND referral_counted = TRUE
-        """, callback.from_user.id)
-
-        if not is_premium and referrals < 15:
-            await callback.answer(
-                "🔒 Стили профиля доступны Premium!",
-                show_alert=True
-            )
-            return
 
         await connection.execute("""
             UPDATE users
@@ -2540,25 +2431,11 @@ async def set_profile_color(callback: CallbackQuery):
         await callback.answer("Неизвестный цвет!", show_alert=True)
         return
 
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Эта настройка недоступна.", show_alert=True)
+        return
+
     async with db_pool.acquire() as connection:
-        referrals = await connection.fetchval("""
-            SELECT COUNT(*)
-            FROM users
-            WHERE referred_by = $1
-            AND referral_counted = TRUE
-        """, callback.from_user.id)
-
-        is_premium = await connection.fetchval(
-            "SELECT is_premium FROM users WHERE telegram_id = $1",
-            callback.from_user.id
-        )
-
-        if referrals < 5 and not is_premium:
-            await callback.answer(
-                "🔒 Доступно с 5 рефералов!",
-                show_alert=True
-            )
-            return
 
         await connection.execute("""
             UPDATE users
@@ -2574,7 +2451,7 @@ async def set_profile_color(callback: CallbackQuery):
 # Настройки
 @dp.message(lambda message: message.text == "⚙️ Настройки")
 async def settings_handler(message: Message):
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+    premium_rows = [
         [
             InlineKeyboardButton(
                 text="📝 Персональная подпись",
@@ -2599,6 +2476,9 @@ async def settings_handler(message: Message):
                 callback_data="choose_profile_color"
             )
         ],
+    ] if message.from_user.id == ADMIN_ID else []
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        *premium_rows,
         [
             InlineKeyboardButton(
                 text="🚫 Заблокированные пользователи",
@@ -2775,7 +2655,7 @@ async def profile_handler(message: Message):
     async with db_pool.acquire() as connection:
         profile = await connection.fetchrow(
             """
-            SELECT username, registered_at, ref_code, warnings, banned_until, profile_color, profile_style, profile_bio, badge_color
+            SELECT username, registered_at, ref_code, warnings, banned_until, profile_style, profile_bio, badge_color
             FROM users
             WHERE telegram_id = $1
             """,
@@ -2802,17 +2682,11 @@ async def profile_handler(message: Message):
                     WHERE blocker_id = $1
                 ) AS blocked_users,
                 (
-                SELECT COUNT(*)
-                FROM users
-                WHERE referred_by = $1
-                AND referral_counted = TRUE
-            ) AS referrals,
-            
-            (
-                SELECT is_premium
-                FROM users
-                WHERE telegram_id = $1
-            ) AS is_premium
+                    SELECT COUNT(*)
+                    FROM users
+                    WHERE referred_by = $1
+                      AND referral_counted = TRUE
+                ) AS referrals
         """, user.id)
 
     if not profile:
@@ -2845,19 +2719,8 @@ async def profile_handler(message: Message):
 
     referral_count = stats["referrals"]
 
-    profile_color = profile["profile_color"] or "default"
-
-    color_icons = {
-        "blue": "🔵",
-        "purple": "🟣",
-        "green": "🟢",
-        "red": "🔴",
-        "gold": "🟡",
-        "default": "⚪"
-    }
-
-    color_icon = color_icons.get(profile_color, "⚪")
-    badge_color = profile["badge_color"] or "default"
+    owner_premium = user.id == ADMIN_ID
+    badge_color = profile["badge_color"] if owner_premium else None
 
     badge_icons = {
         "blue": "🔵",
@@ -2869,7 +2732,7 @@ async def profile_handler(message: Message):
     }
 
     badge_icon = badge_icons.get(badge_color, "⚪")
-    profile_style = profile["profile_style"] or "dark"
+    profile_style = profile["profile_style"] if owner_premium else "dark"
 
     style_designs = {
         "dark": {
@@ -2894,37 +2757,10 @@ async def profile_handler(message: Message):
         style_designs["dark"]
     )
 
-    if stats["is_premium"] or referral_count >= 15:
-        membership_status = f"{badge_icon} Статус аккаунта: Premium"
-    elif referral_count >= 5:
-        membership_status = "🟢 Статус аккаунта: Активный"
-    else:
-        membership_status = "⚪ Статус аккаунта: Обычный"
-
-    if stats["is_premium"] or referral_count >= 15:
-        membership_benefits = (
-            "💎 Преимущества Premium:\n"
-            "• Выбор цвета профиля\n"
-            "• Несколько стилей профиля\n"
-            "• Персональная подпись\n"
-            "• Настройка цвета значка\n"
-            "• Расширенная история сообщений\n"
-            "• Подробная статистика\n"
-            "• Дополнительные настройки приватности\n"
-            "• Неограниченная смена псевдонима"
-        )
-    elif referral_count >= 5:
-        membership_benefits = (
-            "🟢 Преимущества Активного:\n"
-            "• Зелёный значок в профиле\n"
-            "• Расширенная реферальная статистика\n"
-            "• Дополнительные цвета профиля"
-        )
-    else:
-        membership_benefits = (
-            "⚪ Обычный аккаунт\n"
-            "Приглашай друзей, чтобы открыть новые возможности!"
-        )
+    premium_status = (
+        f"{design['badge']} {badge_icon} Статус аккаунта: Premium\n"
+        if owner_premium else ""
+    )
 
     share_keyboard = None
     profile_link_text = "Персональная ссылка пока недоступна. Попробуй открыть /start."
@@ -2942,7 +2778,7 @@ async def profile_handler(message: Message):
         ]])
         profile_link_text = f"🔗 Твоя персональная ссылка:\n{profile_link}"
 
-    profile_bio = profile["profile_bio"]
+    profile_bio = profile["profile_bio"] if owner_premium else None
 
     bio_display = (
         f"📝 {profile_bio}\n"
@@ -2956,15 +2792,14 @@ async def profile_handler(message: Message):
         f"{bio_display}\n"
         f"📅 Дата регистрации: {registered_at}\n"
         f"{account_status}\n"
-        f"{design['badge']} {membership_status}\n"
-        f"{design['separator']}\n"
-        f"{membership_benefits}\n\n"
+        f"{premium_status}"
+        f"{design['separator']}\n\n"
         f"⚠️ Предупреждения: {profile['warnings']}\n\n"
         "📊 Статистика:\n"
         f"📩 Получено сообщений: {stats['received_messages']}\n"
         f"💬 Активных диалогов: {stats['active_dialogs']}\n"
         f"🚫 Заблокировано пользователей: {stats['blocked_users']}\n\n"
-        f"👥 Приглашено рефералов: {stats['referrals']}\n\n"
+        f"👥 Засчитано рефералов: {referral_count}\n\n"
         f"{profile_link_text}",
         reply_markup=share_keyboard
     )
