@@ -32,6 +32,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineKeyboardButton,
     BufferedInputFile,
+    InputMediaPhoto,
     WebAppInfo,
     LabeledPrice,
     PreCheckoutQuery,
@@ -820,6 +821,46 @@ def postcard_app_user(init_data: str) -> int:
     return user_id
 
 
+POSTCARD_MAX_PAGES = 6
+POSTCARD_PAGE_BYTES = 3 * 1024 * 1024
+
+
+def prepare_postcard_page(image: bytes, page: int) -> BufferedInputFile:
+    with Image.open(BytesIO(image), formats=["PNG", "JPEG"]) as card:
+        if card.size != (900, 600):
+            raise ValueError("Invalid canvas size")
+        output = BytesIO()
+        card.convert("RGB").save(output, format="JPEG", quality=94)
+    return BufferedInputFile(output.getvalue(), filename=f"anon-postcard-{page}.jpg")
+
+
+async def read_postcard_pages(request: web.Request) -> list[BufferedInputFile]:
+    if request.content_type != "multipart/form-data":
+        return [prepare_postcard_page(await request.read(), 1)]
+
+    pages = []
+    reader = await request.multipart()
+    async for field in reader:
+        if len(pages) >= POSTCARD_MAX_PAGES or getattr(field, "name", None) != "page":
+            raise ValueError("Invalid postcard page")
+        content = bytearray()
+        while chunk := await field.read_chunk():
+            content.extend(chunk)
+            if len(content) > POSTCARD_PAGE_BYTES:
+                raise web.HTTPRequestEntityTooLarge(max_size=POSTCARD_PAGE_BYTES, actual_size=len(content))
+        pages.append(prepare_postcard_page(bytes(content), len(pages) + 1))
+    if not pages:
+        raise ValueError("Missing postcard pages")
+    return pages
+
+
+def postcard_album(photos, caption: str):
+    return [
+        InputMediaPhoto(media=photo, caption=caption if index == 0 else None)
+        for index, photo in enumerate(photos)
+    ]
+
+
 async def submit_postcard(request: web.Request):
     try:
         user_id = postcard_app_user(request.headers.get("X-Telegram-Init-Data", ""))
@@ -828,32 +869,38 @@ async def submit_postcard(request: web.Request):
 
     draft = request.query.get("draft", "")
     state = dp.fsm.get_context(bot=bot, chat_id=user_id, user_id=user_id)
-    image = await request.read()
-    try:
-        with Image.open(BytesIO(image), formats=["PNG"]) as card:
-            if card.size != (900, 600):
-                raise ValueError("Invalid canvas size")
-            output = BytesIO()
-            card.convert("RGB").save(output, format="PNG")
-    except (OSError, ValueError, Image.DecompressionBombError):
-        raise web.HTTPBadRequest(text="Не удалось прочитать открытку.")
-
-    data = await state.get_data()
-    if not draft or draft != data.get("postcard_draft"):
+    if not draft or draft != (await state.get_data()).get("postcard_draft"):
         raise web.HTTPConflict(text="Черновик устарел. Открой редактор заново.")
 
-    preview = secrets.token_urlsafe(9)
-    await state.update_data(postcard_preview=preview)
     try:
-        await bot.send_photo(
-            user_id,
-            BufferedInputFile(output.getvalue(), filename="anon-postcard.png"),
-            caption="💌 Предпросмотр открытки",
-            protect_content=True,
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="✅ Отправить · 1 💌", callback_data=f"postcard_send:{preview}"),
-                InlineKeyboardButton(text="❌ Отмена", callback_data=f"postcard_cancel:{preview}"),
-            ]]),
+        pages = await read_postcard_pages(request)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise web.HTTPBadRequest(text="Не удалось прочитать страницы открытки.")
+
+    preview = secrets.token_urlsafe(9)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Отправить · 1 💌", callback_data=f"postcard_send:{preview}"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data=f"postcard_cancel:{preview}"),
+    ]])
+
+    try:
+        if len(pages) == 1:
+            sent = [await bot.send_photo(
+                user_id, pages[0], caption="💌 Предпросмотр открытки", protect_content=True,
+            )]
+        else:
+            sent = await bot.send_media_group(
+                user_id, postcard_album(pages, "💌 Предпросмотр открытки"), protect_content=True,
+            )
+        if draft != (await state.get_data()).get("postcard_draft"):
+            raise web.HTTPConflict(text="Черновик устарел. Открой редактор заново.")
+
+        await state.update_data(
+            postcard_preview=preview,
+            postcard_photos=[message.photo[-1].file_id for message in sent],
+        )
+        await bot.send_message(
+            user_id, f"Страниц: {len(pages)}. Отправить открытку?", reply_markup=keyboard,
         )
     except TelegramAPIError:
         logging.exception("Не удалось отправить предпросмотр открытки")
@@ -884,7 +931,13 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Нельзя отправить открытку себе.", show_alert=True)
         return
 
-    photo = callback.message.photo[-1].file_id
+    photos = data.get("postcard_photos")
+    if not photos and isinstance(callback.message, Message) and callback.message.photo:
+        photos = [callback.message.photo[-1].file_id]
+    if not photos:
+        await callback.answer("Не удалось найти страницы открытки.", show_alert=True)
+        return
+
     try:
         async with db_pool.acquire() as connection:
             async with connection.transaction():
@@ -950,10 +1003,11 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
         logging.warning("Не удалось подтвердить нажатие для открытки %s", preview)
 
     try:
-        await bot.send_photo(
-            recipient_id, photo,
-            caption="💌 Тебе пришла анонимная открытка!",
-        )
+        caption = "💌 Тебе пришла анонимная открытка!"
+        if len(photos) == 1:
+            await bot.send_photo(recipient_id, photos[0], caption=caption)
+        else:
+            await bot.send_media_group(recipient_id, postcard_album(photos, caption))
     except (TelegramBadRequest, TelegramForbiddenError):
         try:
             async with db_pool.acquire() as connection:

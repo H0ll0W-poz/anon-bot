@@ -6,10 +6,22 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;background:var(--tg-theme-bg-color,#f7f2fa);color:var(--tg-theme-text-color,#261a30);font:16px system-ui}main{max-width:630px;margin:auto;padding:20px;display:grid;gap:16px}h1{margin:0;font-size:28px}canvas{width:100%;border-radius:16px;display:block}label{display:grid;gap:6px}input,textarea,select,button{font:inherit;max-width:100%}textarea,select,button{border:1px solid #91859a;border-radius:9px;padding:8px}textarea{width:100%;resize:vertical}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}button{background:var(--tg-theme-button-color,#634499);color:var(--tg-theme-button-text-color,#fff);min-height:46px;border:0}button:disabled{opacity:.55}#status:empty{display:none}
+canvas{touch-action:none}
+nav{display:flex;gap:8px;align-items:center;justify-content:space-between}
+nav button,.actions button{padding-inline:12px}
+.actions{display:flex;flex-wrap:wrap;gap:8px}
 </style>
 <main>
 <h1>Открытка</h1>
 <canvas id="card" width="900" height="600" aria-label="Предпросмотр открытки"></canvas>
+<small>Свайп по фону листает страницы. Перетащи текст одним пальцем или измени размер двумя.</small>
+<nav aria-label="Страницы открытки">
+<button id="previous" type="button" aria-label="Предыдущая страница">‹</button>
+<span id="pageNumber" aria-live="polite"></span>
+<button id="next" type="button" aria-label="Следующая страница">›</button>
+<button id="addPage" type="button">+ Страница</button>
+</nav>
+<div class="actions"><button id="removePage" type="button">Удалить страницу</button></div>
 <label>Шаблон<select id="template"><option value="sun">Солнечный привет</option><option value="heart">Тёплые слова</option><option value="stars">Звёздное небо</option><option value="blank">Чистый фон</option></select></label>
 <label>Своя картинка<input id="image" type="file" accept="image/*"></label>
 <section id="imageControls" hidden>
@@ -21,8 +33,13 @@
 </div>
 </section>
 <div class="grid"><label>Фон<input id="background" type="color" value="#ffe5ae"></label><label>Цвет текста<input id="ink" type="color" value="#342447"></label></div>
-<label>Текст<textarea id="caption" maxlength="180" rows="2" placeholder="Напиши пожелание"></textarea></label>
-<div class="grid"><label>Размер<input id="size" type="range" min="24" max="68" value="42"></label><label>Стиль<select id="style"><option value="normal">Обычный</option><option value="bold">Жирный</option><option value="italic">Курсив</option><option value="serif">С засечками</option></select></label></div>
+<div class="actions">
+<button id="addText" type="button">+ Текст</button>
+<button id="removeText" type="button">Удалить текст</button>
+</div>
+<label>Текстовый блок<select id="textBlock"></select></label>
+<label>Текст<textarea id="caption" maxlength="1000" rows="3" placeholder="Напиши пожелание"></textarea></label>
+<div class="grid"><label>Размер<input id="size" type="range" min="12" max="128" value="42"></label><label>Стиль<select id="style"><option value="normal">Обычный</option><option value="bold">Жирный</option><option value="italic">Курсив</option><option value="serif">С засечками</option></select></label></div>
 <label>Выравнивание текста<select id="alignment"><option value="left">Слева</option><option value="center" selected>По центру</option><option value="right">Справа</option></select></label>
 <button id="preview" type="button">Предпросмотр в чате</button>
 <div id="status" role="status"></div>
@@ -35,18 +52,33 @@ const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(e
 const {
   card, template, image, imageControls, zoom, offsetX, offsetY, remove,
   background, ink, caption, size, style, alignment, preview, status,
+  previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
 } = elements;
-const ctx = card.getContext('2d');
 const presets = {
   sun: ['#ffe5ae', '#a65014', '☀'],
   heart: ['#fad8e5', '#ae3165', '♥'],
   stars: ['#252857', '#fed782', '✦'],
   blank: ['#ffffff', '#67568c', ''],
 };
-let artwork;
+const MAX_PAGES = 6;
+const MAX_BLOCKS = 12;
+const newBlock = (ink = '#342447', y = 430) => ({
+  caption: '', ink, size: 42, style: 'normal', alignment: 'center', x: 450, y,
+});
+const newPage = (preset = 'sun') => ({
+  template: preset, background: presets[preset][0], zoom: 100, offsetX: 0, offsetY: 0,
+  blocks: [newBlock()], selected: 0,
+});
+const pages = [newPage()];
+let pageIndex = 0;
 let selection = 0;
+let uploading = false;
+const page = () => pages[pageIndex];
+const block = () => page().blocks[page().selected];
+const canvasContext = card.getContext('2d');
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
-function wrapText(text, maxWidth) {
+function wrapText(ctx, text, maxWidth) {
   const lines = [];
   const fits = value => ctx.measureText(value).width <= maxWidth;
   for (const paragraph of text.split('\n')) {
@@ -72,75 +104,161 @@ function wrapText(text, maxWidth) {
   return lines;
 }
 
-function draw() {
-  const [, accent, symbol] = presets[template.value];
-  ctx.fillStyle = background.value;
+function textLayout(ctx, layer) {
+  const fontStyle = ['bold', 'italic'].includes(layer.style) ? layer.style : 'normal';
+  const fontFamily = layer.style === 'serif' ? 'serif' : 'system-ui';
+  ctx.font = `${fontStyle} ${layer.size}px ${fontFamily}`;
+  const lines = wrapText(ctx, layer.caption.trim(), 820);
+  const width = Math.max(32, ...lines.map(line => ctx.measureText(line).width));
+  const lineHeight = layer.size * 1.18;
+  const height = lines.length * lineHeight;
+  return {lines, width, height, lineHeight, left: layer.x - width / 2, top: layer.y - height / 2};
+}
+
+function draw(ctx, surface, showSelection = false) {
+  const [, accent, symbol] = presets[surface.template];
+  ctx.fillStyle = surface.background;
   ctx.fillRect(0, 0, 900, 600);
   ctx.strokeStyle = accent;
   ctx.lineWidth = 3;
   ctx.strokeRect(25, 25, 850, 550);
-  ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const hasText = Boolean(caption.value.trim());
+  const hasText = surface.blocks.some(layer => layer.caption.trim());
   const artHeight = hasText ? 250 : 500;
-  if (artwork) {
-    const scale = Math.min(760 / artwork.width, artHeight / artwork.height)
-      * Number(zoom.value) / 100;
-    const width = artwork.width * scale;
-    const height = artwork.height * scale;
-    const centerY = hasText ? 160 : 300;
+  if (surface.artwork) {
+    const art = surface.artwork;
+    const scale = Math.min(760 / art.width, artHeight / art.height) * surface.zoom / 100;
+    const width = art.width * scale;
+    const height = art.height * scale;
     ctx.save();
     ctx.beginPath();
     ctx.rect(32, 32, 836, hasText ? 263 : 536);
     ctx.clip();
-    ctx.drawImage(
-      artwork,
-      (900 - width) / 2 + Number(offsetX.value),
-      centerY - height / 2 + Number(offsetY.value) * artHeight / 200,
-      width,
-      height,
-    );
+    ctx.drawImage(art, (900 - width) / 2 + surface.offsetX,
+      (hasText ? 160 : 300) - height / 2 + surface.offsetY * artHeight / 200, width, height);
     ctx.restore();
   } else if (symbol) {
     ctx.fillStyle = accent;
     ctx.font = '185px system-ui';
+    ctx.textAlign = 'center';
     ctx.fillText(symbol, 450, hasText ? 165 : 300);
   }
 
-  const fontSize = Number(size.value);
-  const fontStyle = ['bold', 'italic'].includes(style.value) ? style.value : 'normal';
-  const fontFamily = style.value === 'serif' ? 'serif' : 'system-ui';
-  ctx.font = `${fontStyle} ${fontSize}px ${fontFamily}`;
-  ctx.fillStyle = ink.value;
-  const lines = wrapText(caption.value.trim(), 760);
-  const lineHeight = fontSize * 1.18;
-  const fits = !hasText || lines.length * lineHeight <= 248;
-  if (hasText) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(50, 304, 800, 248);
-    ctx.clip();
-    ctx.textAlign = alignment.value;
-    const textX = {left: 70, center: 450, right: 830}[alignment.value];
-    lines.forEach((line, index) => ctx.fillText(line, textX, 312 + lineHeight * (index + 0.5)));
-    ctx.restore();
-  }
+  let fits = true;
+  surface.blocks.forEach((layer, index) => {
+    if (!layer.caption.trim()) return;
+    const bounds = textLayout(ctx, layer);
+    const {left, top, width, height, lines, lineHeight} = bounds;
+    const inset = {left: 0, center: width / 2, right: width}[layer.alignment];
+    ctx.textAlign = layer.alignment;
+    ctx.fillStyle = layer.ink;
+    lines.forEach((line, i) => ctx.fillText(line, left + inset, top + lineHeight * (i + 0.5)));
+    const visible = left >= 0 && top >= 0 && left + width <= 900 && top + height <= 600;
+    fits = fits && visible;
+    if (showSelection && index === surface.selected) {
+      ctx.save();
+      ctx.strokeStyle = visible ? '#7966d3' : '#de3d4b';
+      ctx.setLineDash([8, 6]);
+      ctx.strokeRect(left - 5, top - 5, width + 10, height + 10);
+      ctx.restore();
+    }
+  });
   return fits;
 }
 
 function refresh() {
-  const fits = draw();
-  preview.disabled = !fits;
-  status.textContent = fits ? '' : 'Текст не помещается. Уменьши размер или сократи его.';
+  const fits = draw(canvasContext, page(), true);
+  preview.disabled = uploading || !fits;
+  status.textContent = fits ? '' : 'Текст выходит за края страницы. Передвинь его или уменьши.';
 }
-for (const control of [background, ink, caption, size, style, alignment, zoom, offsetX, offsetY]) {
-  control.addEventListener('input', refresh);
-}
-template.addEventListener('change', () => {
-  background.value = presets[template.value][0];
-  ink.value = template.value === 'stars' ? '#ffffff' : '#342447';
+
+function syncText() {
+  const current = block();
+  textBlock.replaceChildren(...page().blocks.map((layer, index) => {
+    const label = layer.caption.trim().replace(/\s+/g, ' ').slice(0, 30);
+    return new Option(label || `Текст ${index + 1}`, index);
+  }));
+  if (current) textBlock.value = page().selected;
+  for (const control of [caption, ink, size, style, alignment]) {
+    control.disabled = !current;
+    control.value = current?.[control.id] ?? control.defaultValue ?? '';
+  }
+  textBlock.disabled = !current;
+  removeText.disabled = !current;
+  addText.disabled = page().blocks.length >= MAX_BLOCKS;
   refresh();
+}
+
+function goTo(index) {
+  if (index < 0 || index >= pages.length || uploading) return;
+  selection++;
+  pageIndex = index;
+  image.value = '';
+  for (const control of [template, background, zoom, offsetX, offsetY]) {
+    control.value = page()[control.id];
+  }
+  imageControls.hidden = !page().artwork;
+  pageNumber.textContent = `${index + 1} / ${pages.length}`;
+  previous.disabled = index === 0;
+  next.disabled = index === pages.length - 1;
+  addPage.disabled = pages.length >= MAX_PAGES;
+  removePage.disabled = pages.length === 1;
+  syncText();
+}
+
+previous.addEventListener('click', () => goTo(pageIndex - 1));
+next.addEventListener('click', () => goTo(pageIndex + 1));
+addPage.addEventListener('click', () => {
+  if (uploading || pages.length >= MAX_PAGES) return;
+  pages.push(newPage('blank'));
+  goTo(pages.length - 1);
 });
+removePage.addEventListener('click', () => {
+  if (uploading || pages.length === 1) return;
+  page().artwork?.close();
+  pages.splice(pageIndex, 1);
+  goTo(Math.min(pageIndex, pages.length - 1));
+});
+addText.addEventListener('click', () => {
+  if (page().blocks.length >= MAX_BLOCKS) return;
+  const y = Math.min(510, 90 + page().blocks.length * 66);
+  page().blocks.push(newBlock(page().template === 'stars' ? '#ffffff' : '#342447', y));
+  page().selected = page().blocks.length - 1;
+  syncText();
+  caption.focus();
+});
+removeText.addEventListener('click', () => {
+  if (!block()) return;
+  page().blocks.splice(page().selected, 1);
+  page().selected = Math.min(page().selected, page().blocks.length - 1);
+  syncText();
+});
+textBlock.addEventListener('change', () => {
+  page().selected = Number(textBlock.value);
+  syncText();
+});
+
+for (const control of [background, zoom, offsetX, offsetY]) {
+  control.addEventListener('input', () => {
+    page()[control.id] = control.type === 'range' ? Number(control.value) : control.value;
+    refresh();
+  });
+}
+for (const control of [caption, ink, size, style, alignment]) {
+  control.addEventListener('input', () => {
+    if (!block()) return;
+    block()[control.id] = control === size ? Number(control.value) : control.value;
+    refresh();
+  });
+}
+caption.addEventListener('change', syncText);
+template.addEventListener('change', () => {
+  page().template = template.value;
+  background.value = page().background = presets[template.value][0];
+  if (block()) block().ink = template.value === 'stars' ? '#ffffff' : '#342447';
+  syncText();
+});
+
 image.addEventListener('change', async () => {
   const current = ++selection;
   const file = image.files[0];
@@ -152,9 +270,12 @@ image.addEventListener('change', async () => {
   try {
     const bitmap = await createImageBitmap(file);
     if (current !== selection) { bitmap.close(); return; }
-    artwork?.close();
-    artwork = bitmap;
-    for (const control of [zoom, offsetX, offsetY]) control.value = control.defaultValue;
+    page().artwork?.close();
+    page().artwork = bitmap;
+    for (const control of [zoom, offsetX, offsetY]) {
+      control.value = control.defaultValue;
+      page()[control.id] = Number(control.value);
+    }
     imageControls.hidden = false;
     refresh();
   } catch {
@@ -163,17 +284,94 @@ image.addEventListener('change', async () => {
 });
 remove.addEventListener('click', () => {
   selection++;
-  artwork?.close();
-  artwork = undefined;
+  page().artwork?.close();
+  delete page().artwork;
   image.value = '';
   imageControls.hidden = true;
   refresh();
 });
-let uploading = false;
+
+const pointers = new Map();
+let gesture;
+function point(event) {
+  const rect = card.getBoundingClientRect();
+  return {x: (event.clientX - rect.left) * 900 / rect.width,
+          y: (event.clientY - rect.top) * 600 / rect.height};
+}
+function touchGeometry() {
+  const [first, second] = pointers.values();
+  if (!second) return {...first, distance: 0};
+  return {x: (first.x + second.x) / 2, y: (first.y + second.y) / 2,
+          distance: Math.hypot(first.x - second.x, first.y - second.y)};
+}
+function resetGestureOrigin() {
+  const geometry = touchGeometry();
+  gesture.origin = geometry;
+  if (gesture.layer) {
+    const {x, y, size: fontSize} = gesture.layer;
+    gesture.base = {x, y, size: fontSize};
+  }
+}
+card.addEventListener('pointerdown', event => {
+  if (uploading || pointers.size >= 2) return;
+  const position = point(event);
+  pointers.set(event.pointerId, position);
+  card.setPointerCapture(event.pointerId);
+  if (!gesture) {
+    const layers = page().blocks;
+    const index = layers.findLastIndex(layer => {
+      if (!layer.caption.trim()) return false;
+      const {left, top, width, height} = textLayout(canvasContext, layer);
+      return position.x >= left - 18 && position.x <= left + width + 18
+        && position.y >= top - 18 && position.y <= top + height + 18;
+    });
+    gesture = {layer: layers[index], swipe: index === -1};
+    if (index !== -1) {
+      page().selected = index;
+      syncText();
+    }
+  } else {
+    gesture.swipe = false;
+    if (!gesture.layer) gesture.layer = block();
+  }
+  resetGestureOrigin();
+});
+card.addEventListener('pointermove', event => {
+  if (!pointers.has(event.pointerId)) return;
+  pointers.set(event.pointerId, point(event));
+  const {layer, origin, base} = gesture;
+  if (!layer) return;
+  const current = touchGeometry();
+  layer.x = clamp(base.x + current.x - origin.x, 10, 890);
+  layer.y = clamp(base.y + current.y - origin.y, 10, 590);
+  if (origin.distance > 0 && current.distance > 0) {
+    layer.size = clamp(Math.round(base.size * current.distance / origin.distance), 12, 128);
+    size.value = layer.size;
+  }
+  refresh();
+});
+function endPointer(event) {
+  if (!pointers.delete(event.pointerId)) return;
+  if (pointers.size) {
+    resetGestureOrigin();
+    return;
+  }
+  const ended = gesture;
+  gesture = undefined;
+  if (event.type !== 'pointerup' || !ended.swipe) return;
+  const {x, y} = point(event);
+  const dx = x - ended.origin.x;
+  if (Math.abs(dx) > 100 && Math.abs(dx) > Math.abs(y - ended.origin.y) * 1.5) {
+    goTo(pageIndex + (dx < 0 ? 1 : -1));
+  }
+}
+card.addEventListener('pointerup', endPointer);
+card.addEventListener('pointercancel', endPointer);
+card.addEventListener('lostpointercapture', endPointer);
+
 preview.addEventListener('click', async () => {
-  if (uploading || !draw()) return;
-  if (!app?.initData) {
-    status.textContent = 'Открой редактор из чата с ANON.';
+  if (uploading || !app?.initData) {
+    if (!app?.initData) status.textContent = 'Открой редактор из чата с ANON.';
     return;
   }
   uploading = true;
@@ -181,8 +379,21 @@ preview.addEventListener('click', async () => {
   status.textContent = 'Отправляем предпросмотр…';
   try {
     const draft = new URL(location.href).searchParams.get('draft') || '';
-    const body = await new Promise(resolve => card.toBlob(resolve, 'image/png'));
-    if (!body) throw new Error('Не удалось подготовить изображение.');
+    const exportCanvas = document.createElement('canvas');
+    exportCanvas.width = 900;
+    exportCanvas.height = 600;
+    const exportContext = exportCanvas.getContext('2d');
+    const body = new FormData();
+    const blobs = pages.map((surface, index) => {
+      if (!draw(exportContext, surface)) {
+        throw new Error(`На странице ${index + 1} текст выходит за края.`);
+      }
+      return new Promise(resolve => exportCanvas.toBlob(resolve, 'image/jpeg', 0.93));
+    });
+    for (const [index, blob] of (await Promise.all(blobs)).entries()) {
+      if (!blob) throw new Error(`Не удалось подготовить страницу ${index + 1}.`);
+      body.append('page', blob, `page-${index + 1}.jpg`);
+    }
     const response = await fetch('/postcards?' + new URLSearchParams({draft}), {
       method: 'POST', headers: {'X-Telegram-Init-Data': app.initData}, body,
     });
@@ -192,9 +403,9 @@ preview.addEventListener('click', async () => {
     status.textContent = error.message || 'Не удалось отправить предпросмотр.';
   } finally {
     uploading = false;
-    preview.disabled = !draw();
+    preview.disabled = !draw(canvasContext, page(), true);
   }
 });
-refresh();
+goTo(0);
 </script>
 </html>
