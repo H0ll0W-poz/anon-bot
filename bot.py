@@ -1046,8 +1046,14 @@ async def open_shared_postcard(message: Message, token: str):
 @dp.callback_query(F.data == "postcard_create_own", F.message.chat.type == "private")
 async def create_postcard_from_received_card(callback: CallbackQuery, state: FSMContext):
     user = callback.from_user
-    await register_moodly_user(user.id, user.username)
+    result = await register_moodly_user(user.id, user.username)
     await callback.answer()
+    if result["is_new"]:
+        await callback.message.answer(
+            "Добро пожаловать в Moodly! Создать и посмотреть открытку можно бесплатно. "
+            "Для отправки пополни баланс открыток в разделе «Мой кошелёк».",
+            reply_markup=main_menu,
+        )
     await open_postcard_editor(callback.message, state, recipient_id=None)
 
 
