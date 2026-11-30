@@ -87,6 +87,83 @@ const block = () => page().blocks[page().selected];
 const canvasContext = card.getContext('2d');
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
+const draftId = new URL(location.href).searchParams.get('draft');
+let saveTimer;
+let draftSaved = false;
+let draftRestoring = true;
+const draftDatabase = new Promise(resolve => {
+  if (!draftId || !app?.initData || !window.indexedDB) return resolve(null);
+  try {
+    const request = window.indexedDB.open('moodly-postcard-editor', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('drafts');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = request.onblocked = () => resolve(null);
+  } catch {
+    resolve(null);
+  }
+});
+
+async function saveDraft() {
+  clearTimeout(saveTimer);
+  const db = await draftDatabase;
+  if (!db || draftSaved || draftRestoring) return;
+  try {
+    const snapshot = pages.map(({artwork, deletedText, ...surface}) => surface);
+    db.transaction('drafts', 'readwrite').objectStore('drafts')
+      .put({draftId, pageIndex, pages: snapshot, savedAt: Date.now()}, 'current');
+  } catch (error) {
+    console.warn('Не удалось сохранить черновик Moodly', error);
+  }
+}
+
+async function restoreDraft() {
+  const db = await draftDatabase;
+  if (!db) return;
+  try {
+    const saved = await new Promise((resolve, reject) => {
+      const request = db.transaction('drafts').objectStore('drafts').get('current');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    if (saved?.draftId !== draftId || Date.now() - saved.savedAt > 24 * 60 * 60 * 1000
+        || !Array.isArray(saved.pages) || !saved.pages.length || saved.pages.length > MAX_PAGES) return;
+
+    const bitmaps = new Map();
+    for (const surface of saved.pages) {
+      const file = surface.artworkFile;
+      if (!file) continue;
+      if (!bitmaps.has(file)) {
+        bitmaps.set(file, await createImageBitmap(file).catch(() => undefined));
+      }
+      surface.artwork = bitmaps.get(file);
+    }
+    pages.splice(0, pages.length, ...saved.pages);
+    pageIndex = clamp(saved.pageIndex, 0, pages.length - 1);
+  } catch (error) {
+    console.warn('Не удалось восстановить черновик Moodly', error);
+  }
+}
+
+async function discardDraft() {
+  draftSaved = true;
+  clearTimeout(saveTimer);
+  const db = await draftDatabase;
+  if (!db) return;
+  try {
+    const store = db.transaction('drafts', 'readwrite').objectStore('drafts');
+    const request = store.get('current');
+    request.onsuccess = () => {
+      if (request.result?.draftId === draftId) store.delete('current');
+    };
+  } catch (error) {
+    console.warn('Не удалось удалить черновик Moodly', error);
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') void saveDraft();
+});
+
 function wrapText(ctx, text, maxWidth) {
   const lines = [];
   const fits = value => ctx.measureText(value).width <= maxWidth;
@@ -245,6 +322,8 @@ function draw(ctx, surface, showSelection = false) {
 }
 
 function refresh() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveDraft, 350);
   const fits = draw(canvasContext, page(), true);
   preview.disabled = uploading || !fits;
   status.textContent = fits ? '' : 'Текст выходит за края страницы. Передвинь его или уменьши.';
@@ -407,6 +486,7 @@ image.addEventListener('change', async () => {
     if (current !== selection) { bitmap.close(); return; }
     const previousArtwork = page().artwork;
     page().artwork = bitmap;
+    page().artworkFile = file;
     releaseUnusedArtwork(previousArtwork);
     page().selectedImage = true;
     for (const control of [zoom, offsetX, offsetY]) {
@@ -423,6 +503,7 @@ remove.addEventListener('click', () => {
   selection++;
   const previousArtwork = page().artwork;
   delete page().artwork;
+  delete page().artworkFile;
   releaseUnusedArtwork(previousArtwork);
   page().selectedImage = false;
   image.value = '';
@@ -562,7 +643,7 @@ preview.addEventListener('click', async () => {
   preview.disabled = true;
   status.textContent = 'Отправляем предпросмотр…';
   try {
-    const draft = new URL(location.href).searchParams.get('draft') || '';
+    const draft = draftId || '';
     const exportCanvas = document.createElement('canvas');
     exportCanvas.width = 900;
     exportCanvas.height = 600;
@@ -582,6 +663,7 @@ preview.addEventListener('click', async () => {
       method: 'POST', headers: {'X-Telegram-Init-Data': app.initData}, body,
     });
     if (!response.ok) throw new Error(await response.text());
+    await discardDraft();
     app.close();
   } catch (error) {
     status.textContent = error.message || 'Не удалось отправить предпросмотр.';
@@ -590,6 +672,12 @@ preview.addEventListener('click', async () => {
     preview.disabled = !draw(canvasContext, page(), true);
   }
 });
-goTo(0);
+const editor = document.querySelector('main');
+editor.inert = true;
+restoreDraft().finally(() => {
+  draftRestoring = false;
+  editor.inert = false;
+  goTo(pageIndex);
+});
 </script>
 </html>
