@@ -43,8 +43,8 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 </section>
 <section id="toolPaper" class="panel" hidden>
 <label>Подложка просмотра<input id="surface" type="color" value="#efc9e1"></label>
-<label>Цвет страницы<input id="background" type="color" value="#ffe5ae"></label>
-<label>Шаблон<select id="template"><option value="sun">Солнечный привет</option><option value="heart">Тёплые слова</option><option value="stars">Звёздное небо</option><option value="blank">Чистый фон</option><optgroup label="Коллекция Moodly"><option value="cats">Котики и сердечки</option><option value="love_letter">Письмо среди цветов</option><option value="botanical">Ботаническая рамка</option><option value="winter">Зимний фонарь</option><option value="blue_flowers">Голубые цветы</option><option value="spring">Цветы и ленты</option><option value="cats_vector">Котики · иллюстрация</option><option value="love_letter_vector">Письмо · иллюстрация</option><option value="botanical_vector">Ботаника · иллюстрация</option></optgroup></select></label>
+<label>Цвет страницы<input id="background" type="color" value="#ffffff"></label>
+<label>Шаблон<select id="template"><option value="blank">Чистый фон</option><optgroup label="Коллекция Moodly"><option value="cats">Котики и сердечки</option><option value="love_letter">Письмо среди цветов</option><option value="botanical">Ботаническая рамка</option><option value="winter">Зимний фонарь</option><option value="blue_flowers">Голубые цветы</option><option value="spring">Цветы и ленты</option><option value="cats_vector">Котики · иллюстрация</option><option value="love_letter_vector">Письмо · иллюстрация</option><option value="botanical_vector">Ботаника · иллюстрация</option></optgroup></select></label>
 </section>
 <section id="toolImage" class="panel" hidden>
 <label>Своя картинка<input id="image" type="file" accept="image/*"></label>
@@ -91,17 +91,14 @@ const {
   duplicatePage, restorePage, restoreText, stage, surface,
 } = elements;
 const presets = {
-  sun: ['#ffe5ae', '#a65014', '☀'],
-  heart: ['#fad8e5', '#ae3165', '♥'],
-  stars: ['#252857', '#fed782', '✦'],
-  blank: ['#ffffff', '#67568c', ''],
+  blank: '#ffffff',
 };
 const templateImageFiles = {
   cats: 'cats.webp', love_letter: 'love_letter.webp', botanical: 'botanical.webp',
   winter: 'winter.webp', blue_flowers: 'blue_flowers.webp', spring: 'spring.webp',
   cats_vector: 'cats.svg', love_letter_vector: 'love_letter.svg', botanical_vector: 'botanical.svg',
 };
-for (const key of Object.keys(templateImageFiles)) presets[key] = ['#fff9f3', '#b88c9b', ''];
+for (const key of Object.keys(templateImageFiles)) presets[key] = '#fff9f3';
 
 const templateImages = new Map();
 function loadTemplateImage(key) {
@@ -127,8 +124,8 @@ const MAX_BLOCKS = 12;
 const newBlock = (ink = '#342447', y = 430) => ({
   caption: '', ink, size: 42, style: 'normal', alignment: 'center', x: 450, y,
 });
-const newPage = (preset = 'sun') => ({
-  template: preset, background: presets[preset][0], zoom: 100, offsetX: 0, offsetY: 0,
+const newPage = (preset = 'blank') => ({
+  template: preset, background: presets[preset], zoom: 100, offsetX: 0, offsetY: 0,
   blocks: [newBlock()], selected: 0, selectedImage: false,
 });
 const pages = [newPage()];
@@ -200,6 +197,7 @@ async function restoreDraft() {
 
     const bitmaps = new Map();
     for (const surface of saved.pages) {
+      if (!Object.hasOwn(presets, surface.template)) surface.template = "blank";
       const file = surface.artworkFile;
       if (!file) continue;
       if (!bitmaps.has(file)) {
@@ -351,19 +349,12 @@ function drawSelection(ctx, target) {
 }
 
 function draw(ctx, surface, showSelection = false) {
-  const [, accent, symbol] = presets[surface.template];
   ctx.fillStyle = surface.background;
   ctx.fillRect(0, 0, 900, 600);
   const backgroundImage = templateImages.get(surface.template)?.image;
   if (backgroundImage?.naturalWidth) {
-    const scale = Math.min(900 / backgroundImage.naturalWidth, 600 / backgroundImage.naturalHeight);
-    const width = backgroundImage.naturalWidth * scale;
-    const height = backgroundImage.naturalHeight * scale;
-    ctx.drawImage(backgroundImage, (900 - width) / 2, (600 - height) / 2, width, height);
+    ctx.drawImage(backgroundImage, 0, 0, 900, 600);
   }
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 3;
-  ctx.strokeRect(25, 25, 850, 550);
   ctx.textBaseline = 'middle';
   const hasText = surface.blocks.some(layer => layer.caption.trim());
   if (surface.artwork) {
@@ -374,11 +365,6 @@ function draw(ctx, surface, showSelection = false) {
     ctx.clip();
     ctx.drawImage(surface.artwork, left, top, width, height);
     ctx.restore();
-  } else if (symbol) {
-    ctx.fillStyle = accent;
-    ctx.font = '185px system-ui';
-    ctx.textAlign = 'center';
-    ctx.fillText(symbol, 450, hasText ? 165 : 300);
   }
 
   let fits = true;
@@ -495,7 +481,7 @@ restorePage.addEventListener('click', () => {
 addText.addEventListener('click', () => {
   if (page().blocks.length >= MAX_BLOCKS) return;
   const y = Math.min(510, 90 + page().blocks.length * 66);
-  page().blocks.push(newBlock(page().template === 'stars' ? '#ffffff' : '#342447', y));
+  page().blocks.push(newBlock('#342447', y));
   page().selected = page().blocks.length - 1;
   page().selectedImage = false;
   syncText();
@@ -544,8 +530,8 @@ for (const control of [caption, ink, size, style, alignment]) {
 caption.addEventListener('change', syncText);
 template.addEventListener('change', () => {
   page().template = template.value;
-  background.value = page().background = presets[template.value][0];
-  if (block()) block().ink = template.value === 'stars' ? '#ffffff' : '#342447';
+  background.value = page().background = presets[template.value];
+  if (block()) block().ink = '#342447';
   syncText();
 });
 
