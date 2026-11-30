@@ -22,8 +22,6 @@ nav button,.actions button{padding-inline:12px}
 <button id="addPage" type="button">+ Страница</button>
 </nav>
 <div class="actions">
-<button id="movePageEarlier" type="button">← Страницу раньше</button>
-<button id="movePageLater" type="button">Страницу позже →</button>
 <button id="duplicatePage" type="button">Копировать страницу</button>
 <button id="removePage" type="button">Удалить страницу</button>
 <button id="restorePage" type="button" hidden>Вернуть удалённую страницу</button>
@@ -60,7 +58,7 @@ const {
   card, template, image, imageControls, zoom, offsetX, offsetY, remove,
   background, ink, caption, size, style, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
-  movePageEarlier, movePageLater, duplicatePage, restorePage, restoreText,
+  duplicatePage, restorePage, restoreText,
 } = elements;
 const presets = {
   sun: ['#ffe5ae', '#a65014', '☀'],
@@ -365,21 +363,9 @@ function goTo(index) {
   removePage.disabled = pages.length === 1;
   restorePage.hidden = !deletedPage;
   restorePage.disabled = pages.length >= MAX_PAGES;
-  movePageEarlier.disabled = index === 0;
-  movePageLater.disabled = index === pages.length - 1;
   syncText();
 }
 
-function movePage(step) {
-  const destination = pageIndex + step;
-  if (uploading || destination < 0 || destination >= pages.length) return;
-  const [moved] = pages.splice(pageIndex, 1);
-  pages.splice(destination, 0, moved);
-  goTo(destination);
-}
-
-movePageEarlier.addEventListener('click', () => movePage(-1));
-movePageLater.addEventListener('click', () => movePage(1));
 previous.addEventListener('click', () => goTo(pageIndex - 1));
 next.addEventListener('click', () => goTo(pageIndex + 1));
 addPage.addEventListener('click', () => {

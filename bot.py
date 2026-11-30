@@ -998,13 +998,11 @@ async def postcard_editor(request: web.Request):
     return web.FileResponse(Path(__file__).with_name("postcards.html"))
 
 
-async def open_shared_postcard(message: Message, token: str):
-    if message.chat.type != "private":
-        await message.answer("Открой ссылку на открытку в личном чате с Moodly.")
-        return
-
+async def shared_postcard_photos(token: str, user_id: int) -> list[str] | None:
+    if len(token) != 32 or not token.isascii():
+        return None
     async with db_pool.acquire() as connection:
-        photos = await connection.fetchval(
+        return await connection.fetchval(
             """
             SELECT photos FROM postcard_shares AS card
             WHERE token = $1 AND card.enabled AND NOT EXISTS (
@@ -1013,17 +1011,68 @@ async def open_shared_postcard(message: Message, token: str):
             )
             """,
             token,
-            message.from_user.id,
+            user_id,
         )
+
+
+async def open_shared_postcard(message: Message, token: str):
+    if message.chat.type != "private":
+        await message.answer("Открой ссылку на открытку в личном чате с Moodly.")
+        return
+
+    photos = await shared_postcard_photos(token, message.from_user.id)
     if not photos:
         await message.answer("Открытка недоступна.")
         return
 
-    caption = "💌 Тебе прислали открытку!"
-    if len(photos) == 1:
-        await message.answer_photo(photos[0], caption=caption)
-    else:
-        await bot.send_media_group(message.chat.id, postcard_album(photos, caption))
+    app_url = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
+    params = urlencode({"card": token})
+    await message.answer(
+        "💌 Тебе прислали открытку!",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="Открыть открытку",
+                web_app=WebAppInfo(url=f"{app_url}/postcards/view?{params}"),
+            )
+        ]]),
+    )
+
+
+async def shared_postcard_viewer(request: web.Request):
+    return web.FileResponse(
+        Path(__file__).with_name("postcard-viewer.html"),
+        headers={"Referrer-Policy": "no-referrer"},
+    )
+
+
+async def shared_postcard_content(request: web.Request):
+    headers = {"Cache-Control": "private, no-store"}
+    try:
+        user_id = postcard_app_user(request.headers.get("X-Telegram-Init-Data", ""))
+    except (ValueError, TypeError, KeyError):
+        raise web.HTTPUnauthorized(text="Открой открытку из чата с Moodly.", headers=headers)
+
+    photos = await shared_postcard_photos(request.query.get("card", ""), user_id)
+    if not photos:
+        raise web.HTTPNotFound(text="Доступ к открытке закрыт.", headers=headers)
+
+    page = request.query.get("page")
+    if page is None:
+        return web.json_response({"pages": len(photos)}, headers=headers)
+    if len(page) != 1 or page not in "123456" or int(page) > len(photos):
+        raise web.HTTPNotFound(text="Страница недоступна.", headers=headers)
+
+    try:
+        image = await bot.download(photos[int(page) - 1])
+    except TelegramAPIError:
+        logging.exception("Не удалось загрузить страницу открытки")
+        raise web.HTTPBadGateway(text="Не удалось загрузить страницу.", headers=headers)
+    if image is None:
+        raise web.HTTPBadGateway(text="Не удалось загрузить страницу.", headers=headers)
+    # A closure can occur while Telegram is serving the photo.
+    if not await shared_postcard_photos(request.query.get("card", ""), user_id):
+        raise web.HTTPNotFound(text="Доступ к открытке закрыт.", headers=headers)
+    return web.Response(body=image.read(), content_type="image/jpeg", headers=headers)
 
 
 @dp.callback_query(
@@ -4033,6 +4082,8 @@ async def main():
     app.router.add_get("/", health_check)
     app.router.add_get("/postcards", postcard_editor)
     app.router.add_get("/postcards/share", postcard_share_page)
+    app.router.add_get("/postcards/view", shared_postcard_viewer)
+    app.router.add_get("/postcards/content", shared_postcard_content)
     app.router.add_post("/postcards", submit_postcard)
 
     webhook_handler = SimpleRequestHandler(

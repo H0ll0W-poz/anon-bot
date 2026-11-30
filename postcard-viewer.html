@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Открытка Moodly</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root { color-scheme: light dark; }
+body {
+  margin: 0; background: var(--tg-theme-bg-color, #f8f4fb);
+  color: var(--tg-theme-text-color, #271e35); font: 16px system-ui;
+}
+main { max-width: 680px; margin: auto; padding: 20px; }
+h1 { margin: 0 0 16px; font-size: 24px; }
+#pages { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; border-radius: 14px; }
+#pages img { display: block; width: 100%; flex: 0 0 100%; scroll-snap-align: start; }
+nav { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+nav[hidden] { display: none; }
+button { min-width: 44px; min-height: 44px; font: inherit; }
+</style>
+<main>
+  <h1>Открытка Moodly</h1>
+  <p id="status" role="status">Открываем открытку…</p>
+  <div id="pages" aria-label="Страницы открытки"></div>
+  <nav id="navigation" hidden aria-label="Листание открытки">
+    <button id="previous" type="button" aria-label="Предыдущая страница">←</button>
+    <span id="count" aria-live="polite"></span>
+    <button id="next" type="button" aria-label="Следующая страница">→</button>
+  </nav>
+</main>
+<script>
+const app = window.Telegram?.WebApp;
+const card = new URL(location.href).searchParams.get('card');
+const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(node => [node.id, node]));
+let urls = [];
+let busy = false;
+let terminal = false;
+let timer;
+
+function clearPages(message) {
+  ui.pages.replaceChildren();
+  ui.navigation.hidden = true;
+  urls.forEach(url => URL.revokeObjectURL(url));
+  urls = [];
+  ui.status.hidden = false;
+  ui.status.textContent = message;
+}
+
+function currentPage() {
+  const width = ui.pages.clientWidth;
+  return width ? Math.round(ui.pages.scrollLeft / width) : 0;
+}
+
+function updateNavigation() {
+  const index = currentPage();
+  ui.count.textContent = (index + 1) + ' / ' + urls.length;
+  ui.previous.disabled = index <= 0;
+  ui.next.disabled = index >= urls.length - 1;
+}
+
+function step(direction) {
+  ui.pages.scrollTo({left: (currentPage() + direction) * ui.pages.clientWidth, behavior: 'smooth'});
+}
+
+function request(page) {
+  const params = new URLSearchParams({card});
+  if (page !== undefined) params.set('page', page);
+  return fetch('/postcards/content?' + params, {
+    headers: {'X-Telegram-Init-Data': app.initData},
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15000),
+  });
+}
+
+async function checkAccess() {
+  const response = await request();
+  if (response.status === 401) {
+    terminal = true;
+    clearPages('Открой открытку заново из чата с Moodly.');
+    return null;
+  }
+  if (response.status === 404) {
+    clearPages('Доступ к открытке закрыт.');
+    return null;
+  }
+  if (!response.ok) throw new Error('Access check failed');
+  return (await response.json()).pages;
+}
+
+async function refresh() {
+  if (busy || terminal || document.visibilityState === 'hidden') return;
+  clearTimeout(timer);
+  busy = true;
+  try {
+    const count = await checkAccess();
+    if (!count || urls.length) return;
+
+    const images = await Promise.all(Array.from({length: count}, async (_, index) => {
+      const response = await request(index + 1);
+      if (!response.ok) throw new Error('Page unavailable');
+      return response.blob();
+    }));
+    if (!await checkAccess() || document.visibilityState === 'hidden') return;
+
+    urls = images.map(image => URL.createObjectURL(image));
+    ui.pages.replaceChildren(...urls.map((url, index) => {
+      const image = document.createElement('img');
+      image.src = url;
+      image.alt = 'Страница ' + (index + 1);
+      return image;
+    }));
+    ui.pages.scrollLeft = 0;
+    ui.status.hidden = true;
+    ui.navigation.hidden = count < 2;
+    updateNavigation();
+  } catch {
+    clearPages('Не удалось проверить доступ. Повторяем попытку…');
+  } finally {
+    busy = false;
+    if (!terminal && document.visibilityState !== 'hidden') timer = setTimeout(refresh, 5000);
+  }
+}
+
+ui.previous.addEventListener('click', () => step(-1));
+ui.next.addEventListener('click', () => step(1));
+ui.pages.addEventListener('scroll', updateNavigation);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    clearTimeout(timer);
+    clearPages('Проверяем доступ…');
+  } else void refresh();
+});
+app?.ready();
+if (!card || !app?.initData) clearPages('Открой открытку из чата с Moodly.');
+else void refresh();
+</script>
+</html>
