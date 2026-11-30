@@ -1022,9 +1022,12 @@ async def open_shared_postcard(message: Message, token: str):
         await bot.send_media_group(message.chat.id, postcard_album(photos, caption))
 
 
-@dp.callback_query(F.data.startswith("postcard_share:"), F.message.chat.type == "private")
+@dp.callback_query(
+    F.data.startswith(("postcard_share:", "postcard_resend:")),
+    F.message.chat.type == "private",
+)
 async def create_postcard_share(callback: CallbackQuery, state: FSMContext):
-    preview = callback.data.removeprefix("postcard_share:")
+    action, _, preview = callback.data.partition(":")
     owner_id = callback.from_user.id
     if not bot_username:
         await callback.answer("Бот ещё запускается. Попробуй позже.", show_alert=True)
@@ -1050,6 +1053,9 @@ async def create_postcard_share(callback: CallbackQuery, state: FSMContext):
                         owner_id, preview,
                     )
                     if token is None:
+                        if action == "postcard_resend":
+                            await callback.answer("Ссылка на открытку недоступна.", show_alert=True)
+                            return
                         data = await state.get_data()
                         photos = data.get("postcard_photos")
                         if (not preview or preview != data.get("postcard_preview")
@@ -3636,7 +3642,7 @@ async def wallet_postcard_links(callback: CallbackQuery):
     async with db_pool.acquire() as connection:
         cards = await connection.fetch(
             """
-            SELECT card.token, cardinality(card.photos) AS pages
+            SELECT card.token, card.preview, cardinality(card.photos) AS pages
             FROM postcard_shares AS card
             JOIN wallet_transactions AS debit
               ON debit.telegram_id = card.owner_id
@@ -3654,12 +3660,18 @@ async def wallet_postcard_links(callback: CallbackQuery):
         return
 
     await callback.answer()
-    lines = ["💌 Последние оплаченные ссылки на открытки", ""]
-    for card in cards:
+    lines = ["💌 Последние оплаченные ссылки на открытки"]
+    buttons = []
+    for index, card in enumerate(cards, start=1):
         link = f"https://t.me/{bot_username}?start=card_{card['token']}"
-        lines.append(f"Страниц: {card['pages']}\n{link}")
+        lines.append(f"{index}. Страниц: {card['pages']}\n{link}")
+        buttons.append([InlineKeyboardButton(
+            text=f"↗️ Поделиться открыткой №{index}",
+            callback_data=f"postcard_resend:{card['preview']}",
+        )])
     await callback.message.answer(
         "\n\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
 
