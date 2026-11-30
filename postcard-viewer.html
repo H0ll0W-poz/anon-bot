@@ -44,7 +44,9 @@ button:disabled { opacity: .45; }
 </main>
 <script>
 const app = window.Telegram?.WebApp;
-const card = new URL(location.href).searchParams.get('card');
+const query = new URL(location.href).searchParams;
+const card = query.get('card');
+const preview = query.get('preview');
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(node => [node.id, node]));
 let urls = [];
 let busy = false;
@@ -136,7 +138,7 @@ function blankFace() {
 }
 
 function request(page) {
-  const params = new URLSearchParams({card});
+  const params = new URLSearchParams(preview ? {preview} : {card});
   if (page !== undefined) params.set('page', page);
   return fetch('/postcards/content?' + params, {
     headers: {'X-Telegram-Init-Data': app.initData},
@@ -222,7 +224,7 @@ document.addEventListener('visibilitychange', () => {
 });
 app?.ready();
 app?.expand();
-if (!card || !app?.initData) clearPages('Открой открытку из чата с Moodly.');
+if ((!card && !preview) || !app?.initData) clearPages('Открой открытку из чата с Moodly.');
 else void refresh();
 </script>
 </html>

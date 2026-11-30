@@ -719,7 +719,13 @@ async def submit_postcard(request: web.Request):
     sharing = draft_data.get("recipient_id") is None
     send_action = "postcard_share" if sharing else "postcard_send"
     send_label = "↗️ Отправить в личку · 1 💌" if sharing else "✅ Отправить · 1 💌"
+    app_url = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="📖 Посмотреть как книжку",
+            web_app=WebAppInfo(url=f"{app_url}/postcards/view?preview={preview}"),
+        ),
+    ], [
         InlineKeyboardButton(text=send_label, callback_data=f"{send_action}:{preview}"),
         InlineKeyboardButton(text="❌ Отмена", callback_data=f"postcard_cancel:{preview}"),
     ]])
@@ -832,7 +838,19 @@ async def shared_postcard_content(request: web.Request):
         raise web.HTTPUnauthorized(text="Открой открытку из чата с Moodly.", headers=headers)
 
     token = request.query.get("card", "")
-    card = await shared_postcard(token, user_id)
+    preview = request.query.get("preview", "")
+
+    async def available_card():
+        if not preview:
+            return await shared_postcard(token, user_id)
+
+        state = dp.fsm.get_context(bot=bot, chat_id=user_id, user_id=user_id)
+        data = await state.get_data()
+        if data.get("postcard_preview") != preview or not data.get("postcard_photos"):
+            return None
+        return {"photos": data["postcard_photos"], "surface_color": data["postcard_surface"]}
+
+    card = await available_card()
     if not card:
         raise web.HTTPNotFound(text="Доступ к открытке закрыт.", headers=headers)
 
@@ -853,7 +871,7 @@ async def shared_postcard_content(request: web.Request):
     if image is None:
         raise web.HTTPBadGateway(text="Не удалось загрузить страницу.", headers=headers)
     # A closure can occur while Telegram is serving the photo.
-    if not await shared_postcard(token, user_id):
+    if not await available_card():
         raise web.HTTPNotFound(text="Доступ к открытке закрыт.", headers=headers)
     return web.Response(body=image.read(), content_type="image/jpeg", headers=headers)
 
