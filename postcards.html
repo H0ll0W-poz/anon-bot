@@ -10,23 +10,40 @@ canvas{touch-action:none}
 nav{display:flex;gap:8px;align-items:center;justify-content:space-between}
 nav button,.actions button{padding-inline:12px}
 .actions{display:flex;flex-wrap:wrap;gap:8px}
+main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
+#stage{padding:clamp(18px,7vw,42px);background:#efc9e1;border-radius:22px}
+#stage canvas{box-shadow:0 14px 25px #2b173749;border-radius:8px}
+.dock{margin-top:auto;position:sticky;bottom:0;background:var(--tg-theme-bg-color,#f7f2fa);padding:10px 0 max(10px,env(safe-area-inset-bottom))}
+.panel{display:grid;gap:10px;padding:8px 2px;max-height:32dvh;overflow-y:auto}
+.panel[hidden]{display:none}
+.tools{display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;padding:6px 2px;scrollbar-width:thin}
+.tools button{flex:none;padding-inline:14px;white-space:nowrap}
+.tools button[aria-expanded=true]{outline:2px solid currentColor;outline-offset:-5px}
 </style>
 <main>
 <h1>Открытка</h1>
-<canvas id="card" width="900" height="600" aria-label="Предпросмотр открытки"></canvas>
+<div id="stage"><canvas id="card" width="900" height="600" aria-label="Предпросмотр открытки"></canvas></div>
 <small>Свайп по фону листает страницы. Коснись текста или картинки: верхняя ручка перемещает, нижняя меняет размер. Можно двигать одним пальцем и масштабировать двумя.</small>
 <nav aria-label="Страницы открытки">
 <button id="previous" type="button" aria-label="Предыдущая страница">‹</button>
 <span id="pageNumber" aria-live="polite"></span>
 <button id="next" type="button" aria-label="Следующая страница">›</button>
-<button id="addPage" type="button">+ Страница</button>
 </nav>
+<div class="dock">
+<section id="toolPages" class="panel" hidden>
 <div class="actions">
+<button id="addPage" type="button">+ Страница</button>
 <button id="duplicatePage" type="button">Копировать страницу</button>
 <button id="removePage" type="button">Удалить страницу</button>
 <button id="restorePage" type="button" hidden>Вернуть удалённую страницу</button>
 </div>
+</section>
+<section id="toolPaper" class="panel" hidden>
+<label>Подложка просмотра<input id="surface" type="color" value="#efc9e1"></label>
+<label>Цвет страницы<input id="background" type="color" value="#ffe5ae"></label>
 <label>Шаблон<select id="template"><option value="sun">Солнечный привет</option><option value="heart">Тёплые слова</option><option value="stars">Звёздное небо</option><option value="blank">Чистый фон</option></select></label>
+</section>
+<section id="toolImage" class="panel" hidden>
 <label>Своя картинка<input id="image" type="file" accept="image/*"></label>
 <section id="imageControls" hidden>
 <div class="grid">
@@ -36,7 +53,9 @@ nav button,.actions button{padding-inline:12px}
 <button id="remove" type="button">Убрать картинку</button>
 </div>
 </section>
-<div class="grid"><label>Фон<input id="background" type="color" value="#ffe5ae"></label><label>Цвет текста<input id="ink" type="color" value="#342447"></label></div>
+</section>
+<section id="toolText" class="panel" hidden>
+<label>Цвет текста<input id="ink" type="color" value="#342447"></label>
 <div class="actions">
 <button id="addText" type="button">+ Текст</button>
 <button id="removeText" type="button">Удалить текст</button>
@@ -46,8 +65,16 @@ nav button,.actions button{padding-inline:12px}
 <label>Текст<textarea id="caption" maxlength="1000" rows="3" placeholder="Напиши пожелание"></textarea></label>
 <div class="grid"><label>Размер<input id="size" type="range" min="12" max="128" value="42"></label><label>Стиль<select id="style"><option value="normal">Обычный</option><option value="bold">Жирный</option><option value="italic">Курсив</option><option value="serif">С засечками</option></select></label></div>
 <label>Выравнивание текста<select id="alignment"><option value="left">Слева</option><option value="center" selected>По центру</option><option value="right">Справа</option></select></label>
-<button id="preview" type="button">Предпросмотр в чате</button>
+</section>
 <div id="status" role="status"></div>
+<div class="tools" aria-label="Инструменты редактора">
+<button type="button" data-panel="toolText" aria-expanded="false">Текст</button>
+<button type="button" data-panel="toolImage" aria-expanded="false">Картинка</button>
+<button type="button" data-panel="toolPaper" aria-expanded="false">Фон и шаблон</button>
+<button type="button" data-panel="toolPages" aria-expanded="false">Страницы</button>
+<button id="preview" type="button">Предпросмотр в чате</button>
+</div>
+</div>
 </main>
 <script>
 const app = window.Telegram?.WebApp;
@@ -58,7 +85,7 @@ const {
   card, template, image, imageControls, zoom, offsetX, offsetY, remove,
   background, ink, caption, size, style, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
-  duplicatePage, restorePage, restoreText,
+  duplicatePage, restorePage, restoreText, stage, surface,
 } = elements;
 const presets = {
   sun: ['#ffe5ae', '#a65014', '☀'],
@@ -88,6 +115,22 @@ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const draftId = new URL(location.href).searchParams.get('draft');
 let saveTimer;
 let draftSaved = false;
+const tools = [...document.querySelectorAll('[data-panel]')];
+for (const tool of tools) tool.addEventListener('click', () => {
+  const open = tool.getAttribute('aria-expanded') !== 'true';
+  for (const item of tools) {
+    const selected = open && item === tool;
+    item.setAttribute('aria-expanded', String(selected));
+    elements[item.dataset.panel].hidden = !selected;
+  }
+});
+function showSurface() {
+  stage.style.backgroundColor = surface.value;
+}
+surface.addEventListener('input', () => {
+  showSurface();
+  refresh();
+});
 let draftRestoring = true;
 const draftDatabase = new Promise(resolve => {
   if (!draftId || !app?.initData || !window.indexedDB) return resolve(null);
@@ -108,7 +151,7 @@ async function saveDraft() {
   try {
     const snapshot = pages.map(({artwork, deletedText, ...surface}) => surface);
     db.transaction('drafts', 'readwrite').objectStore('drafts')
-      .put({draftId, pageIndex, pages: snapshot, savedAt: Date.now()}, 'current');
+      .put({draftId, pageIndex, pages: snapshot, surface: surface.value, savedAt: Date.now()}, 'current');
   } catch (error) {
     console.warn('Не удалось сохранить черновик Moodly', error);
   }
@@ -135,6 +178,8 @@ async function restoreDraft() {
       }
       surface.artwork = bitmaps.get(file);
     }
+    if (/^#[0-9a-f]{6}$/i.test(saved.surface)) surface.value = saved.surface;
+    showSurface();
     pages.splice(0, pages.length, ...saved.pages);
     pageIndex = clamp(saved.pageIndex, 0, pages.length - 1);
   } catch (error) {
@@ -645,7 +690,7 @@ preview.addEventListener('click', async () => {
       if (!blob) throw new Error(`Не удалось подготовить страницу ${index + 1}.`);
       body.append('page', blob, `page-${index + 1}.jpg`);
     }
-    const response = await fetch('/postcards?' + new URLSearchParams({draft}), {
+    const response = await fetch('/postcards?' + new URLSearchParams({draft, surface: surface.value}), {
       method: 'POST', headers: {'X-Telegram-Init-Data': app.initData}, body,
     });
     if (!response.ok) throw new Error(await response.text());

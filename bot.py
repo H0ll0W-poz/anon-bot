@@ -1,6 +1,7 @@
 
 import asyncio
 import hmac
+import re
 import json
 import time
 import logging
@@ -986,6 +987,7 @@ async def submit_postcard(request: web.Request):
 
         await state.update_data(
             postcard_preview=preview,
+            postcard_surface=postcard_surface_color(request.query.get("surface", "")),
             postcard_photos=[message.photo[-1].file_id for message in sent],
         )
         await bot.send_message(
@@ -1001,14 +1003,20 @@ async def postcard_editor(request: web.Request):
     return web.FileResponse(Path(__file__).with_name("postcards.html"))
 
 
-async def shared_postcard_photos(token: str, user_id: int) -> list[str] | None:
+def postcard_surface_color(value: str) -> str:
+    return value.lower() if re.fullmatch(r"#[0-9a-fA-F]{6}", value) else "#efc9e1"
+
+
+async def shared_postcard(token: str, user_id: int) -> asyncpg.Record | None:
     if len(token) != 32 or not token.isascii():
         return None
     async with db_pool.acquire() as connection:
-        return await connection.fetchval(
+        return await connection.fetchrow(
             """
-            SELECT photos FROM postcard_shares AS card
-            WHERE token = $1 AND card.enabled AND NOT EXISTS (
+            SELECT photos, surface_color FROM postcard_shares AS card
+            WHERE token = $1 AND card.enabled
+              AND (card.recipient_id IS NULL OR card.recipient_id = $2)
+              AND NOT EXISTS (
                 SELECT 1 FROM user_blocks
                 WHERE blocker_id = $2 AND blocked_id = card.owner_id
             )
@@ -1023,24 +1031,25 @@ async def open_shared_postcard(message: Message, token: str):
         await message.answer("Открой ссылку на открытку в личном чате с Moodly.")
         return
 
-    photos = await shared_postcard_photos(token, message.from_user.id)
-    if not photos:
+    card = await shared_postcard(token, message.from_user.id)
+    if not card:
         await message.answer("Открытка недоступна.")
         return
 
+    await message.answer("💌 Тебе прислали открытку!", reply_markup=postcard_view_keyboard(token))
+
+
+def postcard_view_keyboard(token: str) -> InlineKeyboardMarkup:
     app_url = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
     params = urlencode({"card": token})
-    await message.answer(
-        "💌 Тебе прислали открытку!",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(
-                text="Открыть открытку",
-                web_app=WebAppInfo(url=f"{app_url}/postcards/view?{params}"),
-            )
-        ], [
-            InlineKeyboardButton(text="Создать свою открытку", callback_data="postcard_create_own"),
-        ]]),
-    )
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text="Открыть открытку",
+            web_app=WebAppInfo(url=f"{app_url}/postcards/view?{params}"),
+        )
+    ], [
+        InlineKeyboardButton(text="Создать свою открытку", callback_data="postcard_create_own"),
+    ]])
 
 
 @dp.callback_query(F.data == "postcard_create_own", F.message.chat.type == "private")
@@ -1071,13 +1080,17 @@ async def shared_postcard_content(request: web.Request):
     except (ValueError, TypeError, KeyError):
         raise web.HTTPUnauthorized(text="Открой открытку из чата с Moodly.", headers=headers)
 
-    photos = await shared_postcard_photos(request.query.get("card", ""), user_id)
-    if not photos:
+    token = request.query.get("card", "")
+    card = await shared_postcard(token, user_id)
+    if not card:
         raise web.HTTPNotFound(text="Доступ к открытке закрыт.", headers=headers)
 
+    photos = card["photos"]
     page = request.query.get("page")
     if page is None:
-        return web.json_response({"pages": len(photos)}, headers=headers)
+        return web.json_response(
+            {"pages": len(photos), "surface": card["surface_color"]}, headers=headers,
+        )
     if len(page) != 1 or page not in "123456" or int(page) > len(photos):
         raise web.HTTPNotFound(text="Страница недоступна.", headers=headers)
 
@@ -1089,7 +1102,7 @@ async def shared_postcard_content(request: web.Request):
     if image is None:
         raise web.HTTPBadGateway(text="Не удалось загрузить страницу.", headers=headers)
     # A closure can occur while Telegram is serving the photo.
-    if not await shared_postcard_photos(request.query.get("card", ""), user_id):
+    if not await shared_postcard(token, user_id):
         raise web.HTTPNotFound(text="Доступ к открытке закрыт.", headers=headers)
     return web.Response(body=image.read(), content_type="image/jpeg", headers=headers)
 
@@ -1121,7 +1134,7 @@ async def create_postcard_share(callback: CallbackQuery, state: FSMContext):
                         return
 
                     saved = await connection.fetchrow(
-                        "SELECT token, enabled FROM postcard_shares WHERE owner_id = $1 AND preview = $2",
+                        "SELECT token, enabled FROM postcard_shares WHERE owner_id = $1 AND preview = $2 AND recipient_id IS NULL",
                         owner_id, preview,
                     )
                     if saved and not saved["enabled"]:
@@ -1151,8 +1164,9 @@ async def create_postcard_share(callback: CallbackQuery, state: FSMContext):
                             raise InsufficientPostcards
                         token = secrets.token_urlsafe(24)
                         await connection.execute(
-                            "INSERT INTO postcard_shares (owner_id, preview, token, photos) VALUES ($1, $2, $3, $4)",
+                            "INSERT INTO postcard_shares (owner_id, preview, token, photos, surface_color) VALUES ($1, $2, $3, $4, $5)",
                             owner_id, preview, token, photos,
+                            data.get("postcard_surface", "#efc9e1"),
                         )
                         await connection.execute(
                             """
@@ -1271,6 +1285,7 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Не удалось найти страницы открытки.", show_alert=True)
         return
 
+    token = secrets.token_urlsafe(24)
     try:
         async with db_pool.acquire() as connection:
             async with connection.transaction():
@@ -1315,6 +1330,15 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
                 )
                 if balance is None:
                     raise InsufficientPostcards
+                await connection.execute(
+                    """
+                    INSERT INTO postcard_shares
+                        (owner_id, preview, token, photos, surface_color, recipient_id)
+                    VALUES ($1, $2, $3, $4, $5, $6)
+                    """,
+                    sender_id, preview, token, photos,
+                    data.get("postcard_surface", "#efc9e1"), recipient_id,
+                )
     except InsufficientPostcards:
         await callback.answer(
             "В кошельке нет открыток. Предпросмотр сохранён. "
@@ -1336,11 +1360,10 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
         logging.warning("Не удалось подтвердить нажатие для открытки %s", preview)
 
     try:
-        caption = "💌 Тебе пришла анонимная открытка!"
-        if len(photos) == 1:
-            await bot.send_photo(recipient_id, photos[0], caption=caption)
-        else:
-            await bot.send_media_group(recipient_id, postcard_album(photos, caption))
+        await bot.send_message(
+            recipient_id, "💌 Тебе пришла анонимная открытка!",
+            reply_markup=postcard_view_keyboard(token),
+        )
     except (TelegramBadRequest, TelegramForbiddenError):
         try:
             async with db_pool.acquire() as connection:
@@ -1357,6 +1380,9 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
                         f"postcard_refund:{preview}",
                     )
                     if refunded is not None:
+                        await connection.execute(
+                            "UPDATE postcard_shares SET enabled = FALSE WHERE token = $1", token,
+                        )
                         await connection.execute(
                             "UPDATE users SET postcards_balance = postcards_balance + 1 WHERE telegram_id = $1",
                             sender_id,
@@ -4038,7 +4064,9 @@ async def main():
         """)
         await connection.execute("""
             ALTER TABLE postcard_shares
-            ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE
+            ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE,
+            ADD COLUMN IF NOT EXISTS surface_color TEXT NOT NULL DEFAULT '#efc9e1',
+            ADD COLUMN IF NOT EXISTS recipient_id BIGINT
         """)
 
     logging.info("Таблица пользователей готова")
