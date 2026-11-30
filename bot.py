@@ -45,13 +45,28 @@ from aiogram.fsm.context import FSMContext
 
 load_dotenv()
 ADMIN_ID = 5079879936
-ALIAS_STAR_PRICES = {1: 5, 5: 20, 10: 30}
-ALIAS_PURCHASE_DESCRIPTION = "Покупка сообщений с псевдонимом за "
+STAR_PRODUCTS = {
+    "alias": {
+        "prices": {1: 5, 5: 20, 10: 30},
+        "title": "Сообщения с псевдонимом",
+        "item_type": "alias_message",
+        "balance_column": "alias_messages_balance",
+        "purchase_description": "Покупка сообщений с псевдонимом за ",
+    },
+    "postcard": {
+        "prices": {1: 50, 3: 125, 5: 200},
+        "title": "Открытки",
+        "item_type": "postcard",
+        "balance_column": "postcards_balance",
+        "purchase_description": "Покупка открыток за ",
+    },
+}
 PAYMENT_SUPPORT_HEADER = "Обращение по оплате ANON\nTelegram ID: "
-ALIAS_PURCHASE_TERMS = (
+PURCHASE_TERMS = (
     "Покупка ANON оплачивается в Telegram Stars. После подтверждения оплаты "
     "пакет начисляется в кошелёк этого аккаунта. Одна единица даёт право на "
-    "одну отправку сообщения с псевдонимом. По вопросам оплаты и возврата "
+    "одну отправку выбранного типа: открытку или сообщение с псевдонимом. "
+    "По вопросам оплаты и возврата "
     "обращайся к владельцу ANON через /paysupport."
 )
 
@@ -336,70 +351,66 @@ async def choose_message_recipient(message: Message):
     )
 
 
-# START
-def alias_purchase_quantity(payload: str, user_id: int, currency: str, total: int):
+def star_purchase_package(payload: str, user_id: int, currency: str, total: int, *, paid=False):
     if currency == "XTR":
-        for quantity, price in ALIAS_STAR_PRICES.items():
-            if total == price and payload == f"alias_v1:{quantity}:{user_id}":
-                return quantity
+        for key, product in STAR_PRODUCTS.items():
+            for quantity, price in product["prices"].items():
+                if total == price and payload == f"{key}_v1:{quantity}:{user_id}":
+                    return product, quantity
+        if paid:
+            for quantity, price in {1: 100, 3: 250, 5: 400}.items():
+                if total == price and payload == f"postcard_v1:{quantity}:{user_id}":
+                    return STAR_PRODUCTS["postcard"], quantity
     return None
-
-
-@dp.callback_query(F.data.startswith("buy_alias:"))
-async def buy_alias_package(callback: CallbackQuery):
-    package = callback.data.removeprefix("buy_alias:")
-    price = next((price for count, price in ALIAS_STAR_PRICES.items() if str(count) == package), None)
-    if price is None or callback.message.chat.id != callback.from_user.id:
-        await callback.answer("Пакет недоступен.", show_alert=True)
-        return
-    await callback.message.answer(
-        f"Отправок с псевдонимом: {package}\nСтоимость: {price} ⭐\n\n"
-        f"{ALIAS_PURCHASE_TERMS}",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(
-                text="Принимаю условия · к оплате",
-                callback_data=f"pay_alias:{package}",
-            )
-        ]]),
-    )
-    await callback.answer()
 
 
 @dp.message(Command("terms"))
 async def purchase_terms(message: Message):
-    await message.answer(ALIAS_PURCHASE_TERMS)
+    await message.answer(PURCHASE_TERMS)
 
 
-@dp.callback_query(F.data.startswith("pay_alias:"))
-async def invoice_alias_package(callback: CallbackQuery):
-    package = callback.data.removeprefix("pay_alias:")
-    quantity = next((count for count in ALIAS_STAR_PRICES if str(count) == package), None)
-    if quantity is None or callback.message.chat.id != callback.from_user.id:
+@dp.callback_query(F.data.startswith(("buy_alias:", "buy_postcard:", "pay_alias:", "pay_postcard:")))
+async def open_star_package(callback: CallbackQuery):
+    action, _, package = callback.data.partition(":")
+    step, _, product_key = action.partition("_")
+    product = STAR_PRODUCTS[product_key]
+    price = next((price for count, price in product["prices"].items() if str(count) == package), None)
+    if price is None or not callback.message or callback.message.chat.id != callback.from_user.id:
         await callback.answer("Пакет недоступен.", show_alert=True)
         return
 
-    user_id = callback.from_user.id
+    title = product["title"]
     await callback.answer()
+    if step == "buy":
+        await callback.message.answer(
+            f"{title} · {package} шт.\nСтоимость: {price} ⭐\n\n{PURCHASE_TERMS}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text="Принимаю условия · к оплате",
+                    callback_data=f"pay_{product_key}:{package}",
+                )
+            ]]),
+        )
+        return
+
+    user_id = callback.from_user.id
     await bot.send_invoice(
         chat_id=user_id,
-        title="Сообщения с псевдонимом",
-        description=(
-            f"Отправок с псевдонимом в кошелёк ANON: {quantity}. "
-            "Начисление после оплаты. Помощь с покупкой — /paysupport."
-        ),
-        payload=f"alias_v1:{quantity}:{user_id}",
+        title=title,
+        description=f"{title} в кошелёк ANON · {package} шт. Помощь с покупкой — /paysupport.",
+        payload=f"{product_key}_v1:{package}:{user_id}",
         currency="XTR",
-        prices=[LabeledPrice(label="Отправки с псевдонимом", amount=ALIAS_STAR_PRICES[quantity])],
+        prices=[LabeledPrice(label=title, amount=price)],
     )
 
 
 @dp.pre_checkout_query()
-async def check_alias_purchase(query: PreCheckoutQuery):
+async def check_star_purchase(query: PreCheckoutQuery):
     user_id = query.from_user.id
-    quantity = alias_purchase_quantity(
+    package = star_purchase_package(
         query.invoice_payload, user_id, query.currency, query.total_amount
     )
-    if quantity is not None:
+    if package is not None:
         try:
             async with asyncio.timeout(5):
                 async with db_pool.acquire() as connection:
@@ -420,17 +431,19 @@ async def check_alias_purchase(query: PreCheckoutQuery):
 
 
 @dp.message(F.successful_payment)
-async def credit_alias_purchase(message: Message):
+async def credit_star_purchase(message: Message):
     payment = message.successful_payment
     user_id = message.from_user.id
-    quantity = alias_purchase_quantity(
-        payment.invoice_payload, user_id, payment.currency, payment.total_amount
+    package = star_purchase_package(
+        payment.invoice_payload, user_id, payment.currency, payment.total_amount, paid=True
     )
-    if quantity is None:
+    if package is None:
         logging.error("Неизвестный платёж Telegram Stars: %s", payment.telegram_payment_charge_id)
         await message.answer("Не удалось распознать покупку. Напиши в /paysupport.")
         return
 
+    product, quantity = package
+    balance_column = product["balance_column"]
     async with db_pool.acquire() as connection:
         async with connection.transaction():
             transaction_id = await connection.fetchval(
@@ -438,23 +451,24 @@ async def credit_alias_purchase(message: Message):
                 INSERT INTO wallet_transactions (
                     telegram_id, item_type, amount, operation, payment_id, description
                 )
-                VALUES ($1, 'alias_message', $2, 'purchase', $3, $4)
+                VALUES ($1, $2, $3, 'purchase', $4, $5)
                 ON CONFLICT (payment_id) DO NOTHING
                 RETURNING id
                 """,
                 user_id,
+                product["item_type"],
                 quantity,
                 payment.telegram_payment_charge_id,
-                f"{ALIAS_PURCHASE_DESCRIPTION}{payment.total_amount} Stars",
+                f"{product['purchase_description']}{payment.total_amount} Stars",
             )
             if transaction_id is None:
                 return
             balance = await connection.fetchval(
-                """
+                f"""
                 UPDATE users
-                SET alias_messages_balance = alias_messages_balance + $2
+                SET {balance_column} = {balance_column} + $2
                 WHERE telegram_id = $1
-                RETURNING alias_messages_balance
+                RETURNING {balance_column}
                 """,
                 user_id,
                 quantity,
@@ -463,7 +477,7 @@ async def credit_alias_purchase(message: Message):
                 raise RuntimeError("Кошелёк для оплаченного пакета не найден")
 
     try:
-        await message.answer(f"✅ Покупка оплачена. Начислено: {quantity}. Баланс: {balance}.")
+        await message.answer(f"✅ Покупка оплачена. {product['title']}. Начислено: {quantity}. Баланс: {balance}.")
     except TelegramAPIError:
         logging.warning("Покупка начислена, но уведомление не отправлено", exc_info=True)
 
@@ -526,7 +540,7 @@ async def show_payment_support_history(message: Message):
             FROM wallet_transactions
             WHERE telegram_id = $1
               AND operation = 'purchase'
-              AND item_type = 'alias_message'
+              AND item_type IN ('alias_message', 'postcard')
             ORDER BY created_at DESC, id DESC
             LIMIT 5
             """,
@@ -534,7 +548,7 @@ async def show_payment_support_history(message: Message):
         )
 
     if not purchases:
-        await message.answer("В кошельке покупателя нет записей о покупке сообщений с псевдонимом.")
+        await message.answer("В кошельке покупателя нет записей о покупках.")
         return
 
     history = "\n\n".join(
@@ -3369,15 +3383,14 @@ async def wallet_page(user_id: int, page: int):
             date = transaction["created_at"].strftime("%d.%m.%Y")
             price_label = ""
             description = transaction["description"] or ""
-            if (
-                transaction["operation"] == "purchase"
-                and transaction["item_type"] == "alias_message"
-                and description.startswith(ALIAS_PURCHASE_DESCRIPTION)
-                and description.endswith(" Stars")
-            ):
-                stars = description.removeprefix(ALIAS_PURCHASE_DESCRIPTION).removesuffix(" Stars")
-                if stars.isascii() and stars.isdecimal():
-                    price_label = f" · {stars} ⭐"
+            if transaction["operation"] == "purchase" and description.endswith(" Stars"):
+                for product in STAR_PRODUCTS.values():
+                    prefix = product["purchase_description"]
+                    if transaction["item_type"] == product["item_type"] and description.startswith(prefix):
+                        stars = description.removeprefix(prefix).removesuffix(" Stars")
+                        if stars.isascii() and stars.isdecimal():
+                            price_label = f" · {stars} ⭐"
+                        break
 
             text += (
                 f"\n{sign}{transaction['amount']} — {item}\n"
@@ -3406,10 +3419,11 @@ async def wallet_page(user_id: int, page: int):
 
     package_buttons = [
         [InlineKeyboardButton(
-            text=f"Купить: {quantity} шт. за {price} ⭐",
-            callback_data=f"buy_alias:{quantity}",
+            text=f"{product['title']} · {quantity} шт. за {price} ⭐",
+            callback_data=f"buy_{key}:{quantity}",
         )]
-        for quantity, price in ALIAS_STAR_PRICES.items()
+        for key, product in STAR_PRODUCTS.items()
+        for quantity, price in product["prices"].items()
     ]
     if buttons:
         package_buttons.append(buttons)
