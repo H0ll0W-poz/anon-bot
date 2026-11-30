@@ -203,6 +203,28 @@ async def retry_pending_alias_referrals():
                 user["telegram_id"]
             )
 
+async def retry_alias_referrals_periodically():
+    while True:
+        try:
+            await retry_pending_alias_referrals()
+        except Exception:
+            logging.exception("Не удалось проверить ожидающие реферальные награды")
+
+        await asyncio.sleep(60)
+
+
+async def alias_referral_retry_context(app: web.Application):
+    task = asyncio.create_task(retry_alias_referrals_periodically())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
 # Состояния
 class SendMessageState(StatesGroup):
     waiting_for_text = State()
@@ -3074,8 +3096,6 @@ async def on_startup(bot: Bot):
     bot_info = await bot.get_me()
     bot_username = bot_info.username
 
-    await retry_pending_alias_referrals()
-
     await bot.set_webhook(
         url=f"{render_url}{WEBHOOK_PATH}",
         secret_token=WEBHOOK_SECRET,
@@ -3135,7 +3155,8 @@ async def main():
 
         await connection.execute("""
             ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS alias_referral_rewarded BOOLEAN NOT NULL DEFAULT FALSE
+            ADD COLUMN IF NOT EXISTS alias_referral_rewarded BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS alias_referral_pending BOOLEAN NOT NULL DEFAULT FALSE
         """)
 
     logging.info("Таблица пользователей готова")
@@ -3190,6 +3211,7 @@ async def main():
         """)
 
     app = web.Application()
+    app.cleanup_ctx.append(alias_referral_retry_context)
 
     async def health_check(request):
         return web.Response(text="ANON is running")
@@ -3240,10 +3262,9 @@ async def main():
             except asyncio.CancelledError:
                 pass
 
+        await runner.cleanup()
         if db_pool:
             await db_pool.close()
-
-        await runner.cleanup()
         await bot.session.close()
 
 
