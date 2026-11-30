@@ -7,7 +7,6 @@ import time
 import logging
 import os
 import secrets
-import unicodedata
 import asyncpg
 from datetime import datetime
 from io import BytesIO
@@ -72,7 +71,7 @@ LEGACY_PAYMENT_SUPPORT_HEADER = "Обращение по оплате ANON\nTele
 PURCHASE_TERMS = (
     "Покупка Moodly оплачивается в Telegram Stars. После подтверждения оплаты "
     "пакет начисляется в кошелёк этого аккаунта. Одна единица даёт право на "
-    "одну отправку выбранного типа: открытку или сообщение с псевдонимом. "
+    "одну отправку открытки. "
     "По вопросам оплаты и возврата "
     "обращайся к владельцу Moodly через /paysupport."
 )
@@ -95,185 +94,9 @@ dp = Dispatcher()
 
 
 
-async def award_alias_referral_reward(
-    sender_id: int,
-    message_id: int
-):
-    # Сначала сохраняем факт ожидающей награды отдельно.
-    # Если дальнейшее начисление упадёт, этот флаг останется.
-    async with db_pool.acquire() as connection:
-        await connection.execute(
-            """
-            UPDATE users AS invited
-            SET alias_referral_pending = TRUE
-            WHERE invited.telegram_id = $1
-              AND invited.referred_by IS NOT NULL
-              AND invited.alias_referral_rewarded = FALSE
-              AND (
-                  invited.alias_referral_pending = TRUE
-                  OR (
-                      EXISTS (
-                          SELECT 1
-                          FROM messages AS current_message
-                          WHERE current_message.id = $2
-                            AND current_message.sender_id = $1
-                            AND current_message.is_delivered = TRUE
-                            AND current_message.delivery_status = 'delivered'
-                      )
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM messages AS previous_message
-                          WHERE previous_message.sender_id = $1
-                            AND previous_message.id != $2
-                            AND previous_message.is_delivered = TRUE
-                            AND previous_message.delivery_status = 'delivered'
-                      )
-                  )
-              )
-            """,
-            sender_id,
-            message_id
-        )
-
-    # Затем пытаемся начислить сохранённую награду.
-    async with db_pool.acquire() as connection:
-        async with connection.transaction():
-
-            invited = await connection.fetchrow(
-                """
-                SELECT referred_by, alias_referral_pending,
-                       alias_referral_rewarded
-                FROM users
-                WHERE telegram_id = $1
-                FOR UPDATE
-                """,
-                sender_id
-            )
-
-            if not invited:
-                return
-
-            referrer_id = invited["referred_by"]
-
-            if (
-                not referrer_id
-                or not invited["alias_referral_pending"]
-                or invited["alias_referral_rewarded"]
-            ):
-                return
-
-            reward_id = await connection.fetchval(
-                """
-                INSERT INTO wallet_transactions (
-                    telegram_id,
-                    item_type,
-                    amount,
-                    operation,
-                    payment_id,
-                    description
-                )
-                VALUES (
-                    $1,
-                    'alias_message',
-                    1,
-                    'referral_reward',
-                    $2,
-                    $3
-                )
-                ON CONFLICT (payment_id) DO NOTHING
-                RETURNING id
-                """,
-                referrer_id,
-                f"referral_alias_{sender_id}",
-                f"Реферальная награда за приглашённого {sender_id}"
-            )
-
-            if reward_id:
-                await connection.execute(
-                    """
-                    UPDATE users
-                    SET alias_messages_balance =
-                        alias_messages_balance + 1
-                    WHERE telegram_id = $1
-                    """,
-                    referrer_id
-                )
-
-            await connection.execute(
-                """
-                UPDATE users
-                SET alias_referral_rewarded = TRUE,
-                    alias_referral_pending = FALSE
-                WHERE telegram_id = $1
-                """,
-                sender_id
-            )
-
-async def retry_pending_alias_referrals():
-    async with db_pool.acquire() as connection:
-        pending_users = await connection.fetch(
-            """
-            SELECT telegram_id
-            FROM users
-            WHERE alias_referral_pending = TRUE
-              AND alias_referral_rewarded = FALSE
-            """
-        )
-
-    logging.info(
-        "Найдено ожидающих реферальных наград: %s",
-        len(pending_users)
-    )
-
-    for user in pending_users:
-        try:
-            await award_alias_referral_reward(
-                sender_id=user["telegram_id"],
-                message_id=0
-            )
-
-            logging.info(
-                "Проверена ожидающая реферальная награда пользователя %s",
-                user["telegram_id"]
-            )
-
-        except Exception:
-            logging.exception(
-                "Ошибка повторного начисления реферальной награды "
-                "для пользователя %s",
-                user["telegram_id"]
-            )
-
-async def retry_alias_referrals_periodically():
-    while True:
-        try:
-            await retry_pending_alias_referrals()
-        except Exception:
-            logging.exception("Не удалось проверить ожидающие реферальные награды")
-
-        await asyncio.sleep(60)
-
-
-async def alias_referral_retry_context(app: web.Application):
-    task = asyncio.create_task(retry_alias_referrals_periodically())
-    try:
-        yield
-    finally:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-
-# Состояния
 class SendMessageState(StatesGroup):
-    waiting_for_text = State()
-    waiting_for_reply = State()
     waiting_for_username = State()
     waiting_for_bio = State()
-    waiting_for_alias = State()
-    waiting_for_alias_message = State()
 
 
 
@@ -281,11 +104,6 @@ class SendMessageState(StatesGroup):
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
         [
-            KeyboardButton(text="✉️ Отправить сообщение"),
-            KeyboardButton(text="🎭 С псевдонимом"),
-        ],
-        [
-            KeyboardButton(text="💬 Мои диалоги"),
             KeyboardButton(text="👤 Мой профиль"),
         ],
         [
@@ -298,39 +116,11 @@ main_menu = ReplyKeyboardMarkup(
 )
 
 
-# Меню после выбора получателя
-anonymous_message_menu = ReplyKeyboardMarkup(
-    keyboard=[
-        [KeyboardButton(text="✉️ Написать анонимно")],
-        [KeyboardButton(text="🎭 С псевдонимом")],
-        [KeyboardButton(text="💌 Отправить открытку")],
-        [KeyboardButton(text="⬅️ Главное меню")],
-    ],
-    resize_keyboard=True,
-)
-
-
-send_message_menu = ReplyKeyboardMarkup(
-    keyboard=[
-        [KeyboardButton(text="🔎 Написать по username")],
-        [KeyboardButton(text="⬅️ Главное меню")],
-    ],
-    resize_keyboard=True,
-)
-
-menu_button_texts = {
-    button.text
-    for menu in (main_menu, anonymous_message_menu, send_message_menu)
-    for row in menu.keyboard
-    for button in row
-}
-
-
 @dp.message.outer_middleware()
 async def exit_username_search_on_menu_button(handler, message, data):
     if (
         data.get("raw_state") == SendMessageState.waiting_for_username.state
-        and message.text in menu_button_texts
+        and message.text in {button.text for row in main_menu.keyboard for button in row}
     ):
         await data["state"].clear()
         data["raw_state"] = None
@@ -350,17 +140,19 @@ async def back_to_main_menu(
     )
 
 
-@dp.message(lambda message: message.text == "✉️ Отправить сообщение")
-async def choose_message_recipient(message: Message):
-    await message.answer(
-        "Выбери поиск по username или открой персональную ссылку Moodly получателя.",
-        reply_markup=send_message_menu
-    )
+@dp.message(F.text.in_({
+    "✉️ Отправить сообщение", "✉️ Написать анонимно", "💬 Мои диалоги",
+    "🎭 С псевдонимом", "🔎 Написать по username",
+}))
+async def replace_legacy_menu(message: Message, state: FSMContext):
+    await back_to_main_menu(message, state)
 
 
 def star_purchase_package(payload: str, user_id: int, currency: str, total: int, *, paid=False):
     if currency == "XTR":
         for key, product in STAR_PRODUCTS.items():
+            if key == "alias" and not paid:
+                continue
             for quantity, price in product["prices"].items():
                 if total == price and payload == f"{key}_v1:{quantity}:{user_id}":
                     return product, quantity
@@ -371,45 +163,21 @@ def star_purchase_package(payload: str, user_id: int, currency: str, total: int,
     return None
 
 
-MODERATION_NOTICE = (
-    "Сообщение не отправлено: автоматическая проверка отметила возможное нарушение правил Moodly. "
-    "Измени текст или посмотри правила в /terms."
-)
-UNSAFE_TEXT_PATTERNS = tuple(re.compile(pattern) for pattern in (
-    r"\b(?:я\s+)?(?:убью|зарежу|застрелю|покалечу|изобью|взорву)\s+(?:тебя|вас|твою\s+семью|твой\s+дом)\b",
-    r"\b(?:сдохни|убей\s+себя|покончи\s+с\s+собой)\b",
-    r"\b(?:скинь|переведи|заплати|плати|пришли)\b[^.!?]{0,70}\b(?:иначе|а\s+то)\b[^.!?]{0,70}\b(?:солью|опубликую|разошлю|выложу|расскажу|убью|изобью)\b",
-    r"\b(?:если\s+не\s+(?:заплатишь|переведешь|пришлешь)|не\s+заплатишь)\b[^.!?]{0,90}\b(?:солью|опубликую|разошлю|выложу|убью)\b",
-    r"\b(?:i(?:'ll| will)\s+(?:kill|shoot|stab)\s+(?:you|your family)|kill yourself)\b",
-    r"\b(?:pay me|send (?:me )?money)\b[^.!?]{0,80}\b(?:or else|or i(?:'ll| will))\b",
-))
-
-
-def violates_message_rules(text: str) -> bool:
-    normalized = unicodedata.normalize("NFKC", text).casefold().replace("ё", "е").replace("’", "'")
-    normalized = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
-    normalized = " ".join(normalized.split())
-    return any(pattern.search(normalized) for pattern in UNSAFE_TEXT_PATTERNS)
-
-
 SERVICE_TERMS_DRAFT = (
     "📄 Пользовательское соглашение Moodly · проект\n\n"
-    "Moodly позволяет отправлять сообщения, пользоваться псевдонимом и создавать открытки. "
-    "Анонимность означает, что бот не показывает получателю Telegram-профиль отправителя "
-    "при анонимной отправке. При отправке ссылки из своего личного чата получатель видит твой аккаунт.\n\n"
-    "Запрещены угрозы, шантаж, травля, призывы к насилию или самоповреждению, "
-    "мошенничество, спам, материалы сексуальной эксплуатации и распространение чужих личных данных без основания. "
-    "Это относится и к открыткам. Автоматическая проверка может отклонить текст. "
-    "Жалобы на сообщения можно отправить кнопкой «Пожаловаться» в диалоге. "
-    "За нарушения доступ может быть ограничен.\n\n"
+    "Moodly позволяет создавать и отправлять открытки. При отправке ссылки из личного чата "
+    "получатель видит аккаунт отправителя.\n\n"
+    "Запрещены угрозы, шантаж, травля, призывы к насилию, мошенничество, спам "
+    "и распространение чужих личных данных без основания. "
+    "Сообщить о нарушении можно через /report. За нарушения доступ может быть ограничен.\n\n"
 )
 PRIVACY_DRAFT = (
     "🔐 Политика конфиденциальности Moodly · проект\n\n"
-    "Для работы сервиса Moodly обрабатывает Telegram ID, имя пользователя, данные профиля и приглашений, "
-    "сообщения, сведения о доставке и жалобах, ссылки на открытки и идентификаторы их изображений, "
+    "Для работы сервиса Moodly обрабатывает Telegram ID, имя пользователя, данные профиля, "
+    "ссылки на открытки и идентификаторы их изображений, сведения о доставке и жалобах, "
     "баланс и идентификаторы платежей Telegram Stars. Это нужно для доставки, работы кошелька, "
     "поддержки и модерации. Черновики редактора могут сохраняться на устройстве.\n\n"
-    "Текст проверяется в Moodly. Если пользователь подаёт жалобу, сведения из неё могут быть доступны модератору. "
+    "Могут сохраняться записи о переписке и приглашениях из прежней версии. Обращения доступны владельцу Moodly. "
     "Для работы сервиса используются Telegram, Render и Supabase. Правила сервиса — /terms.\n\n"
     "Для вопроса о данных, доступа к ним или удаления отправь /privacy и описание запроса. "
     "Не присылай пароль, код входа или данные банковской карты."
@@ -433,12 +201,37 @@ async def privacy_policy(message: Message, command: CommandObject):
     await message.answer("Запрос передан владельцу Moodly.")
 
 
+@dp.message(Command("report"), F.chat.type == "private")
+async def report_postcard(message: Message, command: CommandObject):
+    if not command.args:
+        await message.answer("Чтобы пожаловаться на открытку, отправь /report, ссылку и описание проблемы.")
+        return
+    try:
+        await bot.send_message(
+            ADMIN_ID, f"Жалоба Moodly · Telegram ID {message.from_user.id}\n\n{command.args[:1500]}",
+        )
+    except TelegramAPIError:
+        logging.exception("Не удалось передать жалобу Moodly")
+        await message.answer("Жалоба не доставлена. Попробуй позже.")
+        return
+    await message.answer("Жалоба передана владельцу Moodly.")
+
+
 @dp.message(Command("terms"))
 async def purchase_terms(message: Message):
     await message.answer(SERVICE_TERMS_DRAFT + PURCHASE_TERMS + "\n\nПолитика конфиденциальности — /privacy.")
 
 
-@dp.callback_query(F.data.startswith(("buy_alias:", "buy_postcard:", "pay_alias:", "pay_postcard:")))
+@dp.callback_query(F.data.startswith((
+    "buy_alias:", "pay_alias:", "open_dialog:", "reply_dialog:", "finish_dialog:",
+    "confirm_finish:", "block_user:", "confirm_block:", "report_message:",
+    "report_reason:", "resolve_report:", "confirm_alias_send:", "cancel_alias_send:",
+)))
+async def expired_message_button(callback: CallbackQuery):
+    await callback.answer("Эта кнопка устарела. Открой главное меню командой /start.", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith(("buy_postcard:", "pay_postcard:")))
 async def open_star_package(callback: CallbackQuery):
     action, _, package = callback.data.partition(":")
     step, _, product_key = action.partition("_")
@@ -671,34 +464,24 @@ async def claim_owner_credits(message: Message):
                         ADMIN_ID,
                     )
                     if wallet:
-                        grants = await connection.fetch(
+                        grant = await connection.fetchval(
                             """
                             INSERT INTO owner_wallet_grants (telegram_id, item_type, amount)
-                            SELECT $1, credit.item_type, 1000
-                            FROM (VALUES ('alias_message', $2::text), ('postcard', $3::text))
-                                AS credit(item_type, legacy_id)
+                            SELECT $1, 'postcard', 1000
                             WHERE NOT EXISTS (
-                                SELECT 1 FROM wallet_transactions WHERE payment_id = credit.legacy_id
+                                SELECT 1 FROM wallet_transactions WHERE payment_id = $2
                             )
                             ON CONFLICT (telegram_id, item_type) DO NOTHING
-                            RETURNING item_type
+                            RETURNING amount
                             """,
                             ADMIN_ID,
-                            f"owner_grant_1000:{ADMIN_ID}:alias",
                             f"owner_grant_1000:{ADMIN_ID}:postcard",
                         )
-                        if grants:
-                            granted_types = {grant["item_type"] for grant in grants}
+                        if grant:
                             await connection.execute(
-                                """
-                                UPDATE users
-                                SET alias_messages_balance = alias_messages_balance + $2,
-                                    postcards_balance = postcards_balance + $3
-                                WHERE telegram_id = $1
-                                """,
+                                "UPDATE users SET postcards_balance = postcards_balance + $2 WHERE telegram_id = $1",
                                 ADMIN_ID,
-                                1000 if "alias_message" in granted_types else 0,
-                                1000 if "postcard" in granted_types else 0,
+                                grant,
                             )
     except (TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
         logging.exception("Сбой при начислении единиц владельцу Moodly")
@@ -710,10 +493,10 @@ async def claim_owner_credits(message: Message):
 
     if not wallet:
         await message.answer("Сначала открой кошелёк командой /start.")
-    elif not grants:
+    elif not grant:
         await message.answer("Это начисление уже проведено. Проверь историю кошелька.")
     else:
-        await message.answer("✅ В кошелёк начислены 1000 сообщений с псевдонимом и 1000 открыток.")
+        await message.answer("✅ В кошелёк начислены 1000 открыток.")
 
 
 async def register_moodly_user(telegram_id: int, username: str | None):
@@ -751,90 +534,14 @@ async def start_handler(
         await open_shared_postcard(message, ref_code.removeprefix("card_"))
         return
 
-    # Переход по персональной ссылке
-    if ref_code:
-        async with db_pool.acquire() as connection:
-            recipient = await connection.fetchrow(
-                """
-                SELECT telegram_id
-                FROM users
-                WHERE ref_code = $1
-                """,
-                ref_code
-            )
-
-        if not recipient:
-            await message.answer(
-                "❌ Эта ссылка недействительна или устарела."
-            )
-            return
-
-        if recipient["telegram_id"] == user.id:
-            await message.answer(
-                "Это твоя собственная ссылка. "
-                "Отправлять сообщения самому себе нельзя."
-            )
-            return
-
-
-        async with db_pool.acquire() as connection:
-            new_ref_code = secrets.token_urlsafe(9)
-
-            await connection.execute(
-                """
-                INSERT INTO users (
-                    telegram_id,
-                    username,
-                    ref_code,
-                    referred_by
-                )
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (telegram_id)
-                DO UPDATE SET
-                    username = EXCLUDED.username,
-                    referred_by = COALESCE(
-                        users.referred_by,
-                        EXCLUDED.referred_by
-                    )
-                """,
-                user.id,
-                user.username,
-                new_ref_code,
-                recipient["telegram_id"]
-            )
-
-        await state.update_data(
-            recipient_id=recipient["telegram_id"],
-            referrer_id=recipient["telegram_id"]
-        )
-
-
-        await message.answer(
-            "✉️ Ты перешёл по персональной ссылке Moodly!\n\n"
-            "Нажми кнопку ниже, чтобы написать владельцу ссылки.",
-            reply_markup=anonymous_message_menu
-        )
-        return
-
     result = await register_moodly_user(user.id, user.username)
 
     if result["is_new"]:
-        link = f"https://t.me/{bot_username}?start={result['ref_code']}" if bot_username else None
-        link_hint = f"🔗 Твоя анонимная ссылка:\n{link}" if link else "Твоя анонимная ссылка есть в профиле."
         await message.answer(
             "💜 Добро пожаловать в Moodly!\n\n"
-            "Твоё пространство для анонимного общения, искренних эмоций и тайных признаний.\n\n"
-            "💬 Анонимные сообщения\n"
-            "🎭 Общение под псевдонимом\n"
-            "💌 Уникальные открытки\n"
-            "🎁 Награды за приглашение друзей\n\n"
-            "Скажи то, на что раньше не решался.\n\n"
+            "Создавай открытки с текстом и картинками и отправляй их в Telegram.\n\n"
             "Правила — /terms · Конфиденциальность — /privacy.",
             reply_markup=main_menu,
-        )
-        await message.answer(
-            link_hint,
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
     else:
         await message.answer(
@@ -843,20 +550,11 @@ async def start_handler(
             reply_markup=main_menu
         )
 
-# Начало поиска пользователя по username
-@dp.message(lambda message: message.text == "🔎 Написать по username")
 async def begin_username_search(
     message: Message,
     state: FSMContext,
-    *,
-    alias_username_search: bool = False,
-    postcard_username_search: bool = False,
 ):
     await state.clear()
-    if alias_username_search:
-        await state.update_data(alias_username_search=True)
-    if postcard_username_search:
-        await state.update_data(postcard_username_search=True)
     await state.set_state(SendMessageState.waiting_for_username)
 
     await message.answer(
@@ -902,29 +600,8 @@ async def receive_username(
         )
         return
 
-    data = await state.get_data()
-    await state.set_data({
-        "recipient_id": recipient["telegram_id"],
-        "referrer_id": None
-    })
+    await open_postcard_editor(message, state, recipient["telegram_id"])
 
-    if data.get("alias_username_search"):
-        await state.set_state(None)
-        await begin_alias_message(message, state)
-        return
-
-    if data.get("postcard_username_search"):
-        await state.set_state(None)
-        await begin_postcard(message, state)
-        return
-
-    await state.set_state(SendMessageState.waiting_for_text)
-
-    await message.answer(
-        "✅ Пользователь найден!\n\n"
-        "✍️ Напиши анонимное сообщение или выбери «🎭 С псевдонимом».",
-        reply_markup=anonymous_message_menu
-    )
 
 @dp.message(F.text == "💌 Отправить открытку")
 async def begin_postcard(message: Message, state: FSMContext):
@@ -935,7 +612,7 @@ async def begin_postcard(message: Message, state: FSMContext):
     data = await state.get_data()
     recipient_id = data.get("recipient_id")
     if not recipient_id:
-        await begin_username_search(message, state, postcard_username_search=True)
+        await begin_username_search(message, state)
         return
 
     await open_postcard_editor(message, state, recipient_id)
@@ -1431,7 +1108,7 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
 
     try:
         await bot.send_message(
-            recipient_id, "💌 Тебе пришла анонимная открытка!",
+            recipient_id, "💌 Тебе пришла открытка Moodly!",
             reply_markup=postcard_view_keyboard(token),
         )
     except (TelegramBadRequest, TelegramForbiddenError):
@@ -1474,1752 +1151,6 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
 class InsufficientPostcards(Exception):
     pass
 
-
-# Начало написания анонимного сообщения
-@dp.message(lambda message: message.text == "✉️ Написать анонимно")
-async def begin_anonymous_message(
-    message: Message,
-    state: FSMContext
-):
-    data = await state.get_data()
-
-    if not data.get("recipient_id"):
-        await message.answer(
-            "Сначала перейди по персональной ссылке Moodly."
-        )
-        return
-
-    await state.set_state(SendMessageState.waiting_for_text)
-
-    await message.answer(
-        "✍️ Напиши текст анонимного сообщения:"
-    )
-
-
-# Начало отправки сообщения с псевдонимом
-@dp.message(lambda message: message.text == "🎭 С псевдонимом")
-async def begin_alias_message(
-    message: Message,
-    state: FSMContext
-):
-    data = await state.get_data()
-
-    if not data.get("recipient_id"):
-        await begin_username_search(message, state, alias_username_search=True)
-        return
-
-    async with db_pool.acquire() as connection:
-        balance = await connection.fetchval(
-            """
-            SELECT alias_messages_balance
-            FROM users
-            WHERE telegram_id = $1
-            """,
-            message.from_user.id
-        )
-
-    if not balance or balance < 1:
-        await message.answer(
-            "🎭 У тебя пока нет сообщений с псевдонимом.\n\n"
-            "Пополнить баланс можно в разделе «👛 Мой кошелёк»."
-        )
-        return
-
-    await state.set_state(
-        SendMessageState.waiting_for_alias
-    )
-
-    await message.answer(
-        "🎭 Введи псевдоним, от имени которого "
-        "будет отправлено сообщение:"
-    )
-
-
-# Получение псевдонима
-@dp.message(SendMessageState.waiting_for_alias)
-async def receive_alias(
-    message: Message,
-    state: FSMContext
-):
-    alias = (message.text or "").strip()
-
-    if not alias:
-        await message.answer("Введи текстовый псевдоним.")
-        return
-
-    if len(alias) > 30:
-        await message.answer(
-            "Псевдоним слишком длинный. Максимум — 30 символов."
-        )
-        return
-
-    if violates_message_rules(alias):
-        await message.answer(MODERATION_NOTICE)
-        return
-
-    await state.update_data(alias=alias)
-
-    await state.set_state(
-        SendMessageState.waiting_for_alias_message
-    )
-
-    await message.answer(
-        f"🎭 Псевдоним: {alias}\n\n"
-        "Теперь напиши текст сообщения:"
-    )
-
-
-# Получение текста сообщения с псевдонимом
-@dp.message(SendMessageState.waiting_for_alias_message)
-async def receive_alias_message(
-    message: Message,
-    state: FSMContext
-):
-    text = (message.text or "").strip()
-
-    if not text:
-        await message.answer(
-            "Сообщение не может быть пустым. Напиши текст."
-        )
-        return
-
-    if len(text) > 4000:
-        await message.answer(
-            "Сообщение слишком длинное. Максимум — 4000 символов."
-        )
-        return
-
-    if violates_message_rules(text):
-        await message.answer(MODERATION_NOTICE)
-        return
-
-    data = await state.get_data()
-
-    alias = data.get("alias")
-    recipient_id = data.get("recipient_id")
-
-    if not alias or not recipient_id:
-        await state.clear()
-        await message.answer(
-            "Не удалось получить данные отправки. "
-            "Начни заново по персональной ссылке Moodly."
-        )
-        return
-
-    preview_text = (
-        "📨 Предпросмотр сообщения:\n\n"
-        f"🎭 От: {alias}\n"
-        f"💬 {text}\n\n"
-        "Отправить это сообщение?"
-    )
-    if len(preview_text.encode("utf-16-le")) // 2 > 4096:
-        await message.answer(
-            "Предпросмотр не помещается в одно сообщение Telegram. "
-            "Сократи текст и отправь его ещё раз."
-        )
-        return
-
-    preview_id = secrets.token_urlsafe(9)
-    await state.update_data(alias_message_text=text, alias_preview_id=preview_id)
-
-
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ Отправить",
-                    callback_data=f"confirm_alias_send:{preview_id}"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="❌ Отмена",
-                    callback_data=f"cancel_alias_send:{preview_id}"
-                )
-            ]
-        ]
-    )
-
-    await message.answer(
-        preview_text,
-        reply_markup=keyboard
-    )
-
-
-# Отмена отправки сообщения с псевдонимом
-@dp.callback_query(
-    lambda callback: (callback.data or "").partition(":")[0] == "cancel_alias_send"
-)
-async def cancel_alias_send(
-    callback: CallbackQuery,
-    state: FSMContext
-):
-    data = await state.get_data()
-    preview_id = callback.data.partition(":")[2]
-    if not preview_id or preview_id != data.get("alias_preview_id"):
-        await callback.answer("Этот предпросмотр устарел.", show_alert=True)
-        return
-
-    await state.clear()
-
-    await callback.message.edit_text(
-        "❌ Отправка сообщения с псевдонимом отменена.\n"
-        "Баланс не изменён."
-    )
-
-    await callback.answer("Отменено")
-
-
-# Подтверждение отправки сообщения с псевдонимом
-@dp.callback_query(
-    lambda callback: (callback.data or "").partition(":")[0] == "confirm_alias_send"
-)
-async def confirm_alias_send(
-    callback: CallbackQuery,
-    state: FSMContext
-):
-    data = await state.get_data()
-    preview_id = callback.data.partition(":")[2]
-    if not preview_id or preview_id != data.get("alias_preview_id"):
-        await callback.answer("Этот предпросмотр устарел.", show_alert=True)
-        return
-
-    alias = data.get("alias")
-    alias_message_text = data.get("alias_message_text")
-    recipient_id = data.get("recipient_id")
-
-    if not alias or not alias_message_text or not recipient_id:
-        await callback.answer(
-            "Данные отправки потерялись. Начни заново.",
-            show_alert=True
-        )
-        return
-
-    if violates_message_rules(alias) or violates_message_rules(alias_message_text):
-        await callback.answer(MODERATION_NOTICE, show_alert=True)
-        return
-
-    if callback.from_user.id == recipient_id:
-        await callback.answer(
-            "Нельзя отправить сообщение самому себе.",
-            show_alert=True
-        )
-        return
-
-
-    sender_id = callback.from_user.id
-
-    async with db_pool.acquire() as connection:
-        is_banned = await connection.fetchval(
-            """
-            SELECT EXISTS (
-                SELECT 1
-                FROM users
-                WHERE telegram_id = $1
-                  AND banned_until > NOW()
-            )
-            """,
-            sender_id
-        )
-
-    if is_banned:
-        await callback.answer(
-            "🚫 Твой аккаунт временно заблокирован "
-            "за нарушение правил Moodly.",
-            show_alert=True
-        )
-        return
-
-    async with db_pool.acquire() as connection:
-        last_message_sent_at = await connection.fetchval(
-            """
-            SELECT last_message_sent_at
-            FROM users
-            WHERE telegram_id = $1
-            """,
-            sender_id
-        )
-
-    if last_message_sent_at:
-        seconds_passed = (
-            datetime.now(last_message_sent_at.tzinfo)
-            - last_message_sent_at
-        ).total_seconds()
-
-        if seconds_passed < 10:
-            await callback.answer(
-                f"⏳ Подожди ещё {int(10 - seconds_passed) + 1} сек.",
-                show_alert=True
-            )
-            return
-
-    async with db_pool.acquire() as connection:
-        recent_recipients = await connection.fetchval(
-            """
-            SELECT COUNT(DISTINCT recipient_id)
-            FROM message_rate_limits
-            WHERE sender_id = $1
-              AND created_at > NOW() - INTERVAL '1 minute'
-            """,
-            sender_id
-        )
-
-    if recent_recipients >= 5:
-        await callback.answer(
-            "🚫 Лимит отправки достигнут. "
-            "Попробуй снова через минуту.",
-            show_alert=True
-        )
-        return
-
-    async with db_pool.acquire() as connection:
-        is_blocked = await connection.fetchval(
-            """
-            SELECT EXISTS (
-                SELECT 1
-                FROM user_blocks
-                WHERE blocker_id = $1
-                  AND blocked_id = $2
-            )
-            """,
-            recipient_id,
-            sender_id
-        )
-
-    if is_blocked:
-        await callback.answer(
-            "🚫 Владелец ссылки ограничил возможность "
-            "отправлять ему сообщения.",
-            show_alert=True
-        )
-        return
-
-    # Уникальный идентификатор этой отправки
-    spend_id = (
-        f"alias_spend:{sender_id}:"
-        f"{callback.message.chat.id}:"
-        f"{callback.message.message_id}"
-    )
-
-
-    try:
-        async with db_pool.acquire() as connection:
-            async with connection.transaction():
-
-                # Регистрируем уникальное списание
-                transaction_id = await connection.fetchval(
-                    """
-                    INSERT INTO wallet_transactions (
-                        telegram_id,
-                        item_type,
-                        amount,
-                        operation,
-                        payment_id,
-                        description
-                    )
-                    VALUES (
-                        $1,
-                        'alias_message',
-                        1,
-                        'spend',
-                        $2,
-                        $3
-                    )
-                    ON CONFLICT (payment_id) DO NOTHING
-                    RETURNING id
-                    """,
-                    sender_id,
-                    spend_id,
-                    f"Отправка сообщения с псевдонимом: {alias}"
-                )
-
-                if transaction_id is None:
-                    duplicate_operation = True
-                else:
-                    duplicate_operation = False
-
-                    # Списываем одну возможность
-                    new_balance = await connection.fetchval(
-                        """
-                        UPDATE users
-                        SET alias_messages_balance =
-                            alias_messages_balance - 1
-                        WHERE telegram_id = $1
-                          AND alias_messages_balance > 0
-                        RETURNING alias_messages_balance
-                        """,
-                        sender_id
-                    )
-
-                    if new_balance is None:
-                        raise ValueError(
-                            "INSUFFICIENT_ALIAS_BALANCE"
-                        )
-
-                    # Создаём или находим активный диалог
-                    user1_id = min(sender_id, recipient_id)
-                    user2_id = max(sender_id, recipient_id)
-
-                    dialog_id = await connection.fetchval(
-                        """
-                        INSERT INTO dialogs (user1_id, user2_id)
-                        VALUES ($1, $2)
-                        ON CONFLICT (user1_id, user2_id)
-                        WHERE is_active = TRUE
-                        DO NOTHING
-                        RETURNING id
-                        """,
-                        user1_id,
-                        user2_id
-                    )
-
-                    if dialog_id is None:
-                        dialog_id = await connection.fetchval(
-                            """
-                            SELECT id
-                            FROM dialogs
-                            WHERE user1_id = $1
-                              AND user2_id = $2
-                              AND is_active = TRUE
-                            """,
-                            user1_id,
-                            user2_id
-                        )
-
-                    if dialog_id is None:
-                        raise RuntimeError(
-                            "Не удалось создать или найти диалог"
-                        )
-
-                    # Сохраняем сообщение с псевдонимом
-                    message_id = await connection.fetchval(
-                        """
-                        INSERT INTO messages (
-                            dialog_id,
-                            sender_id,
-                            recipient_id,
-                            text,
-                            sender_alias,
-                            delivery_status
-                        )
-                        VALUES ($1, $2, $3, $4, $5, 'pending')
-                        RETURNING id
-                        """,
-                        dialog_id,
-                        sender_id,
-                        recipient_id,
-                        alias_message_text,
-                        alias
-                    )
-
-        if duplicate_operation:
-            await callback.answer(
-                "Эта отправка уже обрабатывается.",
-                show_alert=True
-            )
-            return
-
-    except ValueError:
-        await callback.answer(
-            "Недостаточно сообщений с псевдонимом.",
-            show_alert=True
-        )
-        return
-
-    except Exception:
-        logging.exception(
-            "Ошибка подготовки сообщения с псевдонимом"
-        )
-
-        await callback.answer(
-            "Не удалось подготовить сообщение. "
-            "Баланс не должен измениться.",
-            show_alert=True
-        )
-        return
-
-
-
-    try:
-        await callback.answer("Отправляем сообщение…")
-        await callback.message.edit_reply_markup(reply_markup=None)
-    except TelegramAPIError:
-        logging.warning(
-            "Не удалось обновить предпросмотр отправки %s",
-            message_id,
-            exc_info=True,
-        )
-
-
-    try:
-        telegram_message = await bot.send_message(
-            chat_id=recipient_id,
-            text=(
-                f"🎭 Тебе пришло сообщение от «{alias}»!\n\n"
-                f"{alias_message_text}"
-            )
-        )
-
-    except (TelegramBadRequest, TelegramForbiddenError):
-        try:
-            async with db_pool.acquire() as connection:
-                async with connection.transaction():
-                    refunded_message = await connection.fetchval(
-                        """
-                        UPDATE messages
-                        SET delivery_status = 'failed'
-                        WHERE id = $1 AND sender_id = $2
-                          AND delivery_status = 'pending'
-                        RETURNING id
-                        """,
-                        message_id,
-                        sender_id,
-                    )
-                    if refunded_message is not None:
-                        await connection.execute(
-                            """
-                            UPDATE users
-                            SET alias_messages_balance = alias_messages_balance + 1
-                            WHERE telegram_id = $1
-                            """,
-                            sender_id,
-                        )
-                        await connection.execute(
-                            """
-                            INSERT INTO wallet_transactions (
-                                telegram_id, item_type, amount, operation,
-                                payment_id, description
-                            )
-                            VALUES ($1, 'alias_message', 1, 'refund', $2, $3)
-                            """,
-                            sender_id,
-                            f"alias_refund:{message_id}",
-                            "Возврат за недоставленное сообщение с псевдонимом",
-                        )
-        except Exception:
-            logging.exception("Не удалось вернуть списание за сообщение %s", message_id)
-            reply = "⚠️ Telegram отклонил сообщение. Не удалось подтвердить возврат."
-        else:
-            if refunded_message is not None:
-                reply = "⚠️ Telegram отклонил сообщение. 1 возможность возвращена в кошелёк."
-            else:
-                reply = "⚠️ Telegram отклонил сообщение. Проверь историю в кошельке."
-
-        await state.clear()
-        await callback.message.answer(reply)
-        return
-
-    except Exception:
-        logging.exception(
-            "Ошибка доставки сообщения с псевдонимом"
-        )
-
-        async with db_pool.acquire() as connection:
-            await connection.execute(
-                """
-                UPDATE messages
-                SET delivery_status = 'unknown'
-                WHERE id = $1
-                  AND delivery_status = 'pending'
-                """,
-                message_id
-            )
-
-        await callback.message.answer(
-            "⚠️ Не удалось определить результат доставки. "
-            "Баланс временно не возвращён, чтобы избежать "
-            "повторной отправки."
-        )
-        await state.clear()
-        return
-
-
-    try:
-        async with db_pool.acquire() as connection:
-            async with connection.transaction():
-
-                await connection.execute(
-                    """
-                    UPDATE messages
-                    SET is_delivered = TRUE,
-                        telegram_message_id = $2,
-                        delivery_status = 'delivered'
-                    WHERE id = $1
-                    """,
-                    message_id,
-                    telegram_message.message_id
-                )
-
-                await connection.execute(
-                    """
-                    UPDATE users AS invited
-                    SET alias_referral_pending = TRUE
-                    WHERE invited.telegram_id = $1
-                      AND invited.referred_by IS NOT NULL
-                      AND invited.alias_referral_rewarded = FALSE
-                      AND EXISTS (
-                          SELECT 1
-                          FROM messages AS current_message
-                          WHERE current_message.id = $2
-                            AND current_message.sender_id = $1
-                            AND current_message.is_delivered = TRUE
-                            AND current_message.delivery_status = 'delivered'
-                      )
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM messages AS previous_message
-                          WHERE previous_message.sender_id = $1
-                            AND previous_message.id != $2
-                            AND previous_message.is_delivered = TRUE
-                            AND previous_message.delivery_status = 'delivered'
-                      )
-                    """,
-                    sender_id,
-                    message_id
-                )
-
-                await connection.execute(
-                    """
-                    UPDATE users
-                    SET last_message_sent_at = NOW()
-                    WHERE telegram_id = $1
-                    """,
-                    sender_id
-                )
-
-                await connection.execute(
-                    """
-                    INSERT INTO message_rate_limits (
-                        sender_id,
-                        recipient_id
-                    )
-                    VALUES ($1, $2)
-                    """,
-                    sender_id,
-                    recipient_id
-                )
-
-    except Exception:
-        logging.exception(
-            "Сообщение доставлено, но не удалось обновить БД"
-        )
-
-        await callback.message.answer(
-            "⚠️ Сообщение доставлено, но не удалось "
-            "обновить историю и ограничения отправки. "
-            "Не отправляй его повторно."
-        )
-        await state.clear()
-        return
-
-    # Начисляем общую реферальную награду
-    try:
-        await award_alias_referral_reward(
-            sender_id=sender_id,
-            message_id=message_id
-        )
-    except Exception:
-        logging.exception(
-            "Ошибка начисления реферальной награды за псевдоним"
-        )
-
-
-    await callback.message.answer(
-        "✅ Сообщение с псевдонимом успешно отправлено!\n\n"
-        f"🎭 Псевдоним: {alias}\n"
-        "👛 Списана 1 возможность отправки."
-    )
-
-    await state.clear()
-
-
-
-@dp.message(SendMessageState.waiting_for_text)
-async def receive_anonymous_message(
-    message: Message,
-    state: FSMContext
-):
-    if not message.text:
-        await message.answer(
-            "Пожалуйста, отправь текстовое сообщение."
-        )
-        return
-
-    if violates_message_rules(message.text):
-        await message.answer(MODERATION_NOTICE)
-        return
-
-    data = await state.get_data()
-    recipient_id = data.get("recipient_id")
-
-    if not recipient_id:
-        await state.clear()
-        await message.answer(
-            "Ссылка потерялась. Перейди по персональной ссылке Moodly ещё раз.",
-            reply_markup=main_menu
-        )
-        return
-
-    sender_id = message.from_user.id
-    referrer_id = data.get("referrer_id")
-
-    # Проверка интервала между отправками
-    async with db_pool.acquire() as connection:
-        remaining_seconds = await connection.fetchval(
-            """
-            SELECT GREATEST(
-                0,
-                CEIL(
-                    EXTRACT(
-                        EPOCH FROM (
-                            last_message_sent_at
-                            + INTERVAL '10 seconds'
-                            - NOW()
-                        )
-                    )
-                )::INTEGER
-            )
-            FROM users
-            WHERE telegram_id = $1
-            """,
-            sender_id
-        )
-
-    if remaining_seconds and remaining_seconds > 0:
-        await message.answer(
-            f"⏳ Не торопись! Следующее сообщение можно отправить "
-            f"через {remaining_seconds} сек."
-        )
-        return
-
-    # Проверка массовой рассылки
-    async with db_pool.acquire() as connection:
-        sent_count = await connection.fetchval(
-            """
-            SELECT COUNT(DISTINCT recipient_id)
-            FROM message_rate_limits
-            WHERE sender_id = $1
-              AND sent_at > NOW() - INTERVAL '1 minute'
-            """,
-            sender_id
-        )
-
-    if sent_count >= 5:
-        await message.answer(
-            "🚫 Ты достиг лимита отправки: "
-            "не более 5 сообщений в минуту. "
-            "Попробуй немного позже."
-        )
-        return
-
-    # Проверка временной блокировки
-    async with db_pool.acquire() as connection:
-        is_banned = await connection.fetchval(
-            """
-            SELECT EXISTS (
-                SELECT 1
-                FROM users
-                WHERE telegram_id = $1
-                  AND banned_until > NOW()
-            )
-            """,
-            sender_id
-        )
-
-    if is_banned:
-        await state.clear()
-        await message.answer(
-            "🚫 Твой аккаунт временно заблокирован "
-            "за нарушение правил Moodly.",
-            reply_markup=main_menu
-        )
-        return
-
-    # Проверка блокировки получателем
-    async with db_pool.acquire() as connection:
-        is_blocked = await connection.fetchval(
-            """
-            SELECT EXISTS (
-                SELECT 1
-                FROM user_blocks
-                WHERE blocker_id = $1
-                  AND blocked_id = $2
-            )
-            """,
-            recipient_id,
-            sender_id
-        )
-
-    if is_blocked:
-        await state.clear()
-        await message.answer(
-            "🚫 Владелец ссылки ограничил возможность "
-            "отправлять ему сообщения.",
-            reply_markup=main_menu
-        )
-        return
-
-    # Создание диалога и сохранение сообщения
-    user1_id = min(sender_id, recipient_id)
-    user2_id = max(sender_id, recipient_id)
-
-    async with db_pool.acquire() as connection:
-        async with connection.transaction():
-            dialog_id = await connection.fetchval(
-                """
-                INSERT INTO dialogs (user1_id, user2_id)
-                VALUES ($1, $2)
-                ON CONFLICT (user1_id, user2_id)
-                WHERE is_active = TRUE
-                DO NOTHING
-                RETURNING id
-                """,
-                user1_id,
-                user2_id
-            )
-
-            if dialog_id is None:
-                dialog_id = await connection.fetchval(
-                    """
-                    SELECT id
-                    FROM dialogs
-                    WHERE user1_id = $1
-                      AND user2_id = $2
-                      AND is_active = TRUE
-                    """,
-                    user1_id,
-                    user2_id
-                )
-
-            if dialog_id is None:
-                raise RuntimeError(
-                    "Не удалось создать или найти активный диалог"
-                )
-
-            message_id = await connection.fetchval(
-                """
-                INSERT INTO messages (
-                    dialog_id,
-                    sender_id,
-                    recipient_id,
-                    text
-                )
-                VALUES ($1, $2, $3, $4)
-                RETURNING id
-                """,
-                dialog_id,
-                sender_id,
-                recipient_id,
-                message.text
-            )
-
-    # Отправка сообщения через Telegram
-    try:
-        telegram_message = await bot.send_message(
-            chat_id=recipient_id,
-            text=(
-                "✉️ Тебе пришло новое анонимное сообщение!\n\n"
-                f"{message.text}"
-            )
-        )
-
-    except Exception:
-        logging.exception(
-            "Ошибка доставки сообщения через Telegram"
-        )
-
-        try:
-            async with db_pool.acquire() as connection:
-                await connection.execute(
-                    """
-                    UPDATE messages
-                    SET delivery_status = 'failed'
-                    WHERE id = $1
-                      AND delivery_status = 'pending'
-                    """,
-                    message_id
-                )
-
-        except Exception:
-            logging.exception(
-                "Не удалось сохранить статус failed в базе данных"
-            )
-
-        await message.answer(
-            "⚠️ Сообщение сохранено, но доставить его пока не удалось."
-        )
-
-        await state.clear()
-        return
-
-    # Telegram подтвердил отправку.
-    # Сохраняем результат в базе данных.
-    database_updated = True
-
-    try:
-        async with db_pool.acquire() as connection:
-            async with connection.transaction():
-                await connection.execute(
-                    """
-                    UPDATE messages
-                    SET
-                        is_delivered = TRUE,
-                        telegram_message_id = $2,
-                        delivery_status = 'delivered'
-                    WHERE id = $1
-                    """,
-                    message_id,
-                    telegram_message.message_id
-                )
-
-                await connection.execute(
-                    """
-                    UPDATE users AS invited
-                    SET alias_referral_pending = TRUE
-                    WHERE invited.telegram_id = $1
-                      AND invited.referred_by IS NOT NULL
-                      AND invited.alias_referral_rewarded = FALSE
-                      AND EXISTS (
-                          SELECT 1
-                          FROM messages AS current_message
-                          WHERE current_message.id = $2
-                            AND current_message.sender_id = $1
-                            AND current_message.is_delivered = TRUE
-                            AND current_message.delivery_status = 'delivered'
-                      )
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM messages AS previous_message
-                          WHERE previous_message.sender_id = $1
-                            AND previous_message.id != $2
-                            AND previous_message.is_delivered = TRUE
-                            AND previous_message.delivery_status = 'delivered'
-                      )
-                    """,
-                    sender_id,
-                    message_id
-                )
-
-                await connection.execute(
-                    """
-                    UPDATE users
-                    SET last_message_sent_at = NOW()
-                    WHERE telegram_id = $1
-                    """,
-                    sender_id
-                )
-
-                await connection.execute(
-                    """
-                    INSERT INTO message_rate_limits (
-                        sender_id,
-                        recipient_id
-                    )
-                    VALUES ($1, $2)
-                    """,
-                    sender_id,
-                    recipient_id
-                )
-
-    except Exception:
-        database_updated = False
-        logging.exception(
-            "Сообщение доставлено, но не удалось обновить базу данных"
-        )
-
-    # Сообщаем отправителю результат
-    if database_updated:
-        await message.answer(
-            "📨 Анонимное сообщение успешно доставлено!"
-        )
-    else:
-        await message.answer(
-            "📨 Сообщение доставлено получателю!\n\n"
-            "⚠️ Но возникла техническая ошибка при обновлении "
-            "данных. Не отправляй сообщение повторно."
-        )
-
-    # Начисляем общую реферальную награду
-    if database_updated:
-        try:
-            await award_alias_referral_reward(
-                sender_id=sender_id,
-                message_id=message_id
-            )
-        except Exception:
-            logging.exception(
-                "Ошибка начисления реферальной награды за обычное сообщение"
-            )
-
-    await state.clear()
-
-
-
-
-
-
-# Возврат в главное меню
-# Мои диалоги — список переписок
-@dp.message(lambda message: message.text == "💬 Мои диалоги")
-async def my_dialogs_handler(message: Message):
-    user_id = message.from_user.id
-
-    async with db_pool.acquire() as connection:
-        dialogs = await connection.fetch(
-            """
-            SELECT
-                id,
-                CASE
-                    WHEN user1_id = $1 THEN user2_id
-                    ELSE user1_id
-                END AS partner_id,
-                created_at,
-                is_active
-            FROM dialogs
-            WHERE user1_id = $1 OR user2_id = $1
-            ORDER BY created_at DESC
-            """,
-            user_id
-        )
-
-    if not dialogs:
-        await message.answer(
-            "💬 У тебя пока нет диалогов.",
-            reply_markup=main_menu
-        )
-        return
-
-    await message.answer(
-        f"💬 Твои диалоги: {len(dialogs)}"
-    )
-
-    for dialog in dialogs:
-        status = "🟢 Активный" if dialog["is_active"] else "🔒 Завершённый"
-
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="Открыть диалог",
-                        callback_data=f"open_dialog:{dialog['id']}"
-                    )
-                ]
-            ]
-        )
-
-        await message.answer(
-            f"Диалог №{dialog['id']}\n"
-            f"{status}",
-            reply_markup=keyboard
-        )
-
-# Открытие конкретного диалога
-@dp.callback_query(lambda callback: callback.data.startswith("open_dialog:"))
-async def open_dialog_handler(callback: CallbackQuery):
-    dialog_id = int(callback.data.split(":")[1])
-    user_id = callback.from_user.id
-
-    history_limit = 500 if user_id == ADMIN_ID else 50
-
-    async with db_pool.acquire() as connection:
-        dialog = await connection.fetchrow(
-            """
-            SELECT id, is_active
-            FROM dialogs
-            WHERE id = $1
-              AND (user1_id = $2 OR user2_id = $2)
-            """,
-            dialog_id,
-            user_id
-        )
-
-        if not dialog:
-            await callback.answer(
-                "Диалог не найден.",
-                show_alert=True
-            )
-            return
-
-        messages = await connection.fetch(
-            """
-            SELECT id, sender_id, sender_alias, text, created_at
-            FROM (
-                SELECT id, sender_id, sender_alias, text, created_at
-                FROM messages
-                WHERE dialog_id = $1
-                ORDER BY created_at DESC
-                LIMIT $2
-            ) AS recent_messages
-            ORDER BY created_at ASC
-            """,
-            dialog_id,
-            history_limit
-        )
-
-    await callback.answer()
-
-    if not messages:
-        await callback.message.answer(
-            "В этом диалоге пока нет сообщений."
-        )
-        return
-
-    buttons = []
-
-    if dialog["is_active"]:
-        buttons.append([
-            InlineKeyboardButton(
-                text="↩️ Ответить",
-                callback_data=f"reply_dialog:{dialog_id}"
-            )
-        ])
-
-        buttons.append([
-            InlineKeyboardButton(
-                text="🚫 Заблокировать",
-                callback_data=f"block_user:{dialog_id}"
-            )
-        ])
-
-        buttons.append([
-            InlineKeyboardButton(
-                text="🔒 Завершить диалог",
-                callback_data=f"finish_dialog:{dialog_id}"
-            )
-        ])
-
-    reply_keyboard = InlineKeyboardMarkup(
-        inline_keyboard=buttons
-    )
-
-    await callback.message.answer(
-        f"💬 История диалога №{dialog_id}",
-        reply_markup=reply_keyboard
-    )
-
-    for msg in messages:
-        date = msg["created_at"].strftime("%d.%m.%Y %H:%M")
-
-        if msg["sender_id"] == user_id:
-            author = "Ты"
-            keyboard = None
-        else:
-            author = (
-                f"🎭 {msg['sender_alias']}"
-                if msg["sender_alias"]
-                else "Собеседник"
-            )
-
-            keyboard = InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text="🚩 Пожаловаться",
-                            callback_data=f"report_message:{msg['id']}"
-                        )
-                    ]
-                ]
-            )
-
-        await callback.message.answer(
-            f"{author}\n"
-            f"🕒 {date}\n\n"
-            f"{msg['text']}",
-            reply_markup=keyboard
-        )
-
-# Выбор причины жалобы
-@dp.callback_query(
-    lambda callback: callback.data.startswith("report_message:")
-)
-async def report_message_handler(callback: CallbackQuery):
-    message_id = int(callback.data.split(":")[1])
-
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="📢 Спам или реклама",
-                    callback_data=f"report_reason:{message_id}:spam"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="😡 Оскорбления или травля",
-                    callback_data=f"report_reason:{message_id}:harassment"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="⚠️ Угрозы",
-                    callback_data=f"report_reason:{message_id}:threats"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🚫 Неприемлемое содержание",
-                    callback_data=f"report_reason:{message_id}:inappropriate"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="📝 Другое",
-                    callback_data=f"report_reason:{message_id}:other"
-                )
-            ]
-        ]
-    )
-
-    await callback.message.answer(
-        "🚩 Выбери причину жалобы:",
-        reply_markup=keyboard
-    )
-
-    await callback.answer()
-
-# Сохранение жалобы
-@dp.callback_query(
-    lambda callback: callback.data.startswith("report_reason:")
-)
-async def report_reason_handler(callback: CallbackQuery):
-    _, message_id, reason_code = callback.data.split(":")
-    message_id = int(message_id)
-
-    reasons = {
-        "spam": "Спам или реклама",
-        "harassment": "Оскорбления или травля",
-        "threats": "Угрозы",
-        "inappropriate": "Неприемлемое содержание",
-        "other": "Другое"
-    }
-
-    reason = reasons.get(reason_code)
-
-    if not reason:
-        await callback.answer("Неизвестная причина.", show_alert=True)
-        return
-
-    reporter_id = callback.from_user.id
-
-    async with db_pool.acquire() as connection:
-        message = await connection.fetchrow(
-            """
-            SELECT sender_id, dialog_id, text, created_at
-            FROM messages
-            WHERE id = $1
-            """,
-            message_id
-        )
-
-        if not message:
-            await callback.answer("Сообщение не найдено.", show_alert=True)
-            return
-
-        reporter_username = callback.from_user.username or "не указан"
-        reported_user_id = message["sender_id"]
-        message_text = message["text"]
-        message_date = message["created_at"].strftime("%d.%m.%Y %H:%M")
-
-        if message["sender_id"] == reporter_id:
-            await callback.answer(
-                "Нельзя пожаловаться на своё сообщение.",
-                show_alert=True
-            )
-            return
-
-        participant = await connection.fetchval(
-            """
-            SELECT EXISTS (
-                SELECT 1
-                FROM dialogs
-                WHERE id = $1
-                  AND (user1_id = $2 OR user2_id = $2)
-            )
-            """,
-            message["dialog_id"],
-            reporter_id
-        )
-
-        if not participant:
-            await callback.answer("Нет доступа к этой жалобе.", show_alert=True)
-            return
-
-        try:
-            report_id = await connection.fetchval(
-                """
-                INSERT INTO reports (
-                    message_id,
-                    reporter_id,
-                    reported_user_id,
-                    reason
-                )
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (message_id, reporter_id) DO NOTHING
-                RETURNING id
-                """,
-                message_id,
-                reporter_id,
-                message["sender_id"],
-                reason
-            )
-        except Exception:
-            logging.exception("Ошибка сохранения жалобы")
-            await callback.answer("Не удалось отправить жалобу.", show_alert=True)
-            return
-
-    await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.answer("Жалоба отправлена!")
-    await callback.message.answer(
-        "✅ Спасибо! Жалоба отправлена на рассмотрение."
-    )
-    try:
-        if report_id is None:
-            await callback.answer(
-                "Эта жалоба уже была отправлена ранее.",
-                show_alert=True
-            )
-            return
-
-        moderation_keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="✅ Принять жалобу",
-                        callback_data=f"resolve_report:{report_id}:accepted"
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        text="❌ Отклонить жалобу",
-                        callback_data=f"resolve_report:{report_id}:rejected"
-                    )
-                ]
-            ]
-        )
-        await bot.send_message(
-            ADMIN_ID,
-            f"🚩 НОВАЯ ЖАЛОБА Moodly\n\n"
-            f"👤 Кто пожаловался: @{reporter_username}\n"
-            f"🆔 ID отправителя жалобы: {reporter_id}\n\n"
-            f"⚠️ На кого жалоба: {reported_user_id}\n"
-            f"📌 Причина: {reason}\n"
-            f"🕒 Дата сообщения: {message_date}\n\n"
-            f"💬 Текст сообщения:\n{message_text}",
-            reply_markup=moderation_keyboard
-        )
-    except Exception:
-        logging.exception("Не удалось отправить уведомление о жалобе")
-
-# Рассмотрение жалобы
-@dp.callback_query(
-    lambda callback: callback.data.startswith("resolve_report:")
-)
-async def resolve_report_handler(callback: CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
-        await callback.answer(
-            "У тебя нет прав для этого действия.",
-            show_alert=True
-        )
-        return
-
-    _, report_id, status = callback.data.split(":")
-    report_id = int(report_id)
-
-    if status not in ("accepted", "rejected"):
-        await callback.answer("Неизвестное действие.", show_alert=True)
-        return
-
-    async with db_pool.acquire() as connection:
-        async with connection.transaction():
-            reported_user_id = await connection.fetchval(
-                """
-                SELECT reported_user_id
-                FROM reports
-                WHERE id = $1
-                  AND status = 'pending'
-                """,
-                report_id
-            )
-
-            if reported_user_id is None:
-                result = "UPDATE 0"
-            else:
-                result = await connection.execute(
-                    """
-                    UPDATE reports
-                    SET status = $1
-                    WHERE id = $2
-                      AND status = 'pending'
-                    """,
-                    status,
-                    report_id
-                )
-
-                if status == "accepted":
-                    await connection.execute(
-                        """
-                        UPDATE users
-                        SET
-                            warnings = warnings + 1,
-                            banned_until = CASE
-                                WHEN warnings + 1 = 3
-                                    THEN NOW() + INTERVAL '24 hours'
-                                WHEN warnings + 1 >= 4
-                                    THEN NOW() + INTERVAL '7 days'
-                                ELSE banned_until
-                            END
-                        WHERE telegram_id = $1
-                        """,
-                        reported_user_id
-                    )
-
-    if result == "UPDATE 0":
-        await callback.answer(
-            "Жалоба уже рассмотрена или не найдена.",
-            show_alert=True
-        )
-        return
-
-    status_text = (
-        "✅ Жалоба принята"
-        if status == "accepted"
-        else "❌ Жалоба отклонена"
-    )
-
-    await callback.message.edit_reply_markup(reply_markup=None)
-    await callback.message.answer(status_text)
-    await callback.answer("Статус жалобы обновлён.")
-
-# Запрос подтверждения завершения диалога
-@dp.callback_query(lambda callback: callback.data.startswith("finish_dialog:"))
-async def confirm_finish_dialog(callback: CallbackQuery):
-    dialog_id = int(callback.data.split(":")[1])
-    user_id = callback.from_user.id
-
-    async with db_pool.acquire() as connection:
-        dialog = await connection.fetchrow(
-            """
-            SELECT id
-            FROM dialogs
-            WHERE id = $1
-              AND (user1_id = $2 OR user2_id = $2)
-              AND is_active = TRUE
-            """,
-            dialog_id,
-            user_id
-        )
-
-    if not dialog:
-        await callback.answer(
-            "Диалог уже завершён или недоступен.",
-            show_alert=True
-        )
-        return
-
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ Да, завершить",
-                    callback_data=f"confirm_finish:{dialog_id}"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="❌ Отмена",
-                    callback_data=f"open_dialog:{dialog_id}"
-                )
-            ]
-        ]
-    )
-
-    await callback.answer()
-
-    await callback.message.answer(
-        "🔒 Ты действительно хочешь завершить этот диалог?\n\n"
-        "После завершения вы оба сможете читать историю, "
-        "но отправлять новые сообщения уже не получится.",
-        reply_markup=keyboard
-    )
-
-@dp.callback_query(lambda callback: callback.data.startswith("block_user:"))
-async def block_user_handler(callback: CallbackQuery):
-    dialog_id = int(callback.data.split(":")[1])
-    user_id = callback.from_user.id
-
-    async with db_pool.acquire() as connection:
-        dialog = await connection.fetchrow("""
-            SELECT user1_id, user2_id
-            FROM dialogs
-            WHERE id = $1
-              AND (user1_id = $2 OR user2_id = $2)
-        """, dialog_id, user_id)
-
-    if not dialog:
-        await callback.answer("Диалог не найден.", show_alert=True)
-        return
-
-    blocked_id = (
-        dialog["user2_id"]
-        if dialog["user1_id"] == user_id
-        else dialog["user1_id"]
-    )
-
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(
-                text="🚫 Да, заблокировать",
-                callback_data=f"confirm_block:{dialog_id}"
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text="⬅️ Отмена",
-                callback_data=f"open_dialog:{dialog_id}"
-            )
-        ]
-    ])
-
-    await callback.message.answer(
-        "Заблокировать этого пользователя?\n\n"
-        "Он не сможет отправлять тебе новые сообщения.",
-        reply_markup=keyboard
-    )
-
-    await callback.answer()
-
-@dp.callback_query(lambda callback: callback.data.startswith("confirm_block:"))
-async def confirm_block_handler(callback: CallbackQuery):
-    dialog_id = int(callback.data.split(":")[1])
-    user_id = callback.from_user.id
-
-    async with db_pool.acquire() as connection:
-        dialog = await connection.fetchrow("""
-            SELECT user1_id, user2_id
-            FROM dialogs
-            WHERE id = $1
-              AND (user1_id = $2 OR user2_id = $2)
-        """, dialog_id, user_id)
-
-        if not dialog:
-            await callback.answer("Диалог не найден.", show_alert=True)
-            return
-
-        blocked_id = (
-            dialog["user2_id"]
-            if dialog["user1_id"] == user_id
-            else dialog["user1_id"]
-        )
-
-        await connection.execute("""
-            INSERT INTO user_blocks (blocker_id, blocked_id)
-            VALUES ($1, $2)
-            ON CONFLICT (blocker_id, blocked_id) DO NOTHING
-        """, user_id, blocked_id)
-
-        await connection.execute("""
-            UPDATE dialogs
-            SET is_active = FALSE
-            WHERE id = $1
-        """, dialog_id)
-
-    await callback.message.answer(
-        "Пользователь заблокирован. Диалог завершён."
-    )
-
-    await callback.answer("Блокировка установлена.")
-
-# Подтверждение завершения диалога
-@dp.callback_query(lambda callback: callback.data.startswith("confirm_finish:"))
-async def finish_dialog_handler(callback: CallbackQuery):
-    dialog_id = int(callback.data.split(":")[1])
-    user_id = callback.from_user.id
-
-    async with db_pool.acquire() as connection:
-        result = await connection.execute(
-            """
-            UPDATE dialogs
-            SET is_active = FALSE
-            WHERE id = $1
-              AND (user1_id = $2 OR user2_id = $2)
-              AND is_active = TRUE
-            """,
-            dialog_id,
-            user_id
-        )
-
-    if result == "UPDATE 0":
-        await callback.answer(
-            "Диалог уже завершён или недоступен.",
-            show_alert=True
-        )
-        return
-
-    await callback.answer("Диалог завершён!")
-
-    await callback.message.edit_text(
-        f"🔒 Диалог №{dialog_id} завершён.\n\n"
-        "История переписки сохранена. Новые сообщения отправлять нельзя."
-    )
-
-# Начало ответа в существующем диалоге
-@dp.callback_query(lambda callback: callback.data.startswith("reply_dialog:"))
-async def begin_dialog_reply(
-    callback: CallbackQuery,
-    state: FSMContext
-):
-    dialog_id = int(callback.data.split(":")[1])
-    user_id = callback.from_user.id
-
-    async with db_pool.acquire() as connection:
-        dialog = await connection.fetchrow(
-            """
-            SELECT id
-            FROM dialogs
-            WHERE id = $1
-              AND (user1_id = $2 OR user2_id = $2)
-              AND is_active = TRUE
-            """,
-            dialog_id,
-            user_id
-        )
-
-    if not dialog:
-        await callback.answer(
-            "Диалог недоступен или уже завершён.",
-            show_alert=True
-        )
-        return
-
-    await state.update_data(reply_dialog_id=dialog_id)
-    await state.set_state(SendMessageState.waiting_for_reply)
-
-    await callback.answer()
-
-    await callback.message.answer(
-        "✍️ Напиши текст ответа. Он будет отправлен собеседнику."
-    )
-
-# Получение и доставка ответа в диалоге
-@dp.message(SendMessageState.waiting_for_reply)
-async def receive_dialog_reply(
-    message: Message,
-    state: FSMContext
-):
-    if not message.text:
-        await message.answer(
-            "Пожалуйста, отправь текстовое сообщение."
-        )
-        return
-
-    if violates_message_rules(message.text):
-        await message.answer(MODERATION_NOTICE)
-        return
-
-    data = await state.get_data()
-    dialog_id = data.get("reply_dialog_id")
-    sender_id = message.from_user.id
-
-    if not dialog_id:
-        await state.clear()
-        await message.answer(
-            "Диалог не найден. Открой его заново.",
-            reply_markup=main_menu
-        )
-        return
-
-    async with db_pool.acquire() as connection:
-        dialog = await connection.fetchrow(
-            """
-            SELECT user1_id, user2_id
-            FROM dialogs
-            WHERE id = $1
-              AND (user1_id = $2 OR user2_id = $2)
-              AND is_active = TRUE
-            """,
-            dialog_id,
-            sender_id
-        )
-
-        if not dialog:
-            await state.clear()
-            await message.answer(
-                "Диалог недоступен или уже завершён.",
-                reply_markup=main_menu
-            )
-            return
-
-        recipient_id = (
-            dialog["user2_id"]
-            if dialog["user1_id"] == sender_id
-            else dialog["user1_id"]
-        )
-
-        is_blocked = await connection.fetchval("""
-            SELECT EXISTS (
-                SELECT 1
-                FROM user_blocks
-                WHERE blocker_id = $1
-                  AND blocked_id = $2
-            )
-        """, recipient_id, sender_id)
-
-        if is_blocked:
-            await state.clear()
-            await message.answer(
-                "🚫 Собеседник ограничил возможность "
-                "отправлять ему сообщения.",
-                reply_markup=main_menu
-            )
-            return
-
-        message_id = await connection.fetchval(
-            """
-            INSERT INTO messages (
-                dialog_id,
-                sender_id,
-                recipient_id,
-                text
-            )
-            VALUES ($1, $2, $3, $4)
-            RETURNING id
-            """,
-            dialog_id,
-            sender_id,
-            recipient_id,
-            message.text
-        )
-
-    try:
-        await bot.send_message(
-            chat_id=recipient_id,
-            text=(
-                "💬 Новое сообщение в Moodly!\n\n"
-                f"{message.text}"
-            )
-        )
-
-        async with db_pool.acquire() as connection:
-            await connection.execute(
-                """
-                UPDATE messages
-                SET is_delivered = TRUE
-                WHERE id = $1
-                """,
-                message_id
-            )
-
-        await message.answer(
-            "📨 Ответ успешно доставлен!"
-        )
-
-    except Exception:
-        logging.exception("Ошибка доставки ответа")
-        await message.answer(
-            "⚠️ Ответ сохранён, но доставить его пока не удалось."
-        )
-
-    await state.clear()
 
 # Выбор цвета профиля
 @dp.callback_query(lambda callback: callback.data == "choose_profile_color")
@@ -3650,51 +1581,21 @@ async def profile_handler(message: Message):
     async with db_pool.acquire() as connection:
         profile = await connection.fetchrow(
             """
-            SELECT username, registered_at, ref_code, warnings, banned_until, profile_style, profile_bio, badge_color
+            SELECT registered_at, warnings, banned_until, profile_style, profile_bio, badge_color
             FROM users
             WHERE telegram_id = $1
             """,
             user.id
         )
-        stats = await connection.fetchrow("""
-            SELECT
-                (
-                    SELECT COUNT(*)
-                    FROM messages
-                    WHERE recipient_id = $1
-                ) AS received_messages,
-
-                (
-                    SELECT COUNT(*)
-                    FROM dialogs
-                    WHERE (user1_id = $1 OR user2_id = $1)
-                      AND is_active = TRUE
-                ) AS active_dialogs,
-
-                (
-                    SELECT COUNT(*)
-                    FROM user_blocks
-                    WHERE blocker_id = $1
-                ) AS blocked_users,
-                (
-                    SELECT COUNT(*)
-                    FROM users
-                    WHERE referred_by = $1
-                      AND referral_counted = TRUE
-                ) AS referrals
-        """, user.id)
+        blocked_users = await connection.fetchval(
+            "SELECT COUNT(*) FROM user_blocks WHERE blocker_id = $1", user.id,
+        )
 
     if not profile:
         await message.answer(
             "Профиль не найден. Напиши /start."
         )
         return
-
-    username = (
-        f"@{profile['username']}"
-        if profile["username"]
-        else "Не установлен"
-    )
 
     registered_at = (
         profile["registered_at"].strftime("%d.%m.%Y")
@@ -3712,7 +1613,6 @@ async def profile_handler(message: Message):
     else:
         account_status = "🟢 Статус: Активен"
 
-    referral_count = stats["referrals"]
 
     owner_premium = user.id == ADMIN_ID
     badge_color = profile["badge_color"] if owner_premium else None
@@ -3757,22 +1657,6 @@ async def profile_handler(message: Message):
         if owner_premium else ""
     )
 
-    share_keyboard = None
-    profile_link_text = "Персональная ссылка пока недоступна. Попробуй открыть /start."
-    if bot_username and profile["ref_code"]:
-        profile_link = f"https://t.me/{bot_username}?start={profile['ref_code']}"
-        share_query = urlencode({
-            "url": profile_link,
-            "text": "Напиши мне анонимно в Moodly",
-        })
-        share_keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(
-                text="↗️ Поделиться ссылкой",
-                url=f"https://t.me/share/url?{share_query}",
-            )
-        ]])
-        profile_link_text = f"🔗 Твоя персональная ссылка:\n{profile_link}"
-
     profile_bio = profile["profile_bio"] if owner_premium else None
 
     bio_display = (
@@ -3791,12 +1675,7 @@ async def profile_handler(message: Message):
         f"{design['separator']}\n\n"
         f"⚠️ Предупреждения: {profile['warnings']}\n\n"
         "📊 Статистика:\n"
-        f"📩 Получено сообщений: {stats['received_messages']}\n"
-        f"💬 Активных диалогов: {stats['active_dialogs']}\n"
-        f"🚫 Заблокировано пользователей: {stats['blocked_users']}\n\n"
-        f"👥 Засчитано рефералов: {referral_count}\n\n"
-        f"{profile_link_text}",
-        reply_markup=share_keyboard
+        f"🚫 Заблокировано пользователей: {blocked_users}",
     )
 
 
@@ -3939,7 +1818,7 @@ async def wallet_page(user_id: int, page: int):
     async with db_pool.acquire() as connection:
         wallet = await connection.fetchrow(
             """
-            SELECT alias_messages_balance, postcards_balance
+            SELECT postcards_balance
             FROM users
             WHERE telegram_id = $1
             """,
@@ -3955,11 +1834,11 @@ async def wallet_page(user_id: int, page: int):
                 SELECT item_type::text, amount, operation::text, description, created_at,
                        id AS transaction_id
                 FROM wallet_transactions
-                WHERE telegram_id = $1
+                WHERE telegram_id = $1 AND item_type = 'postcard'
                 UNION ALL
                 SELECT item_type, amount, 'admin_grant', NULL, created_at, NULL
                 FROM owner_wallet_grants
-                WHERE telegram_id = $1
+                WHERE telegram_id = $1 AND item_type = 'postcard'
             ) AS history
             ORDER BY created_at DESC, transaction_id DESC NULLS LAST, item_type
             LIMIT $2 OFFSET $3
@@ -3972,7 +1851,6 @@ async def wallet_page(user_id: int, page: int):
     text = (
         "👛 МОЙ КОШЕЛЁК\n"
         "━━━━━━━━━━━━━━\n\n"
-        f"🎭 Сообщений с псевдонимом: {wallet['alias_messages_balance']}\n"
         f"💌 Открыток: {wallet['postcards_balance']}\n"
     )
 
@@ -3982,13 +1860,11 @@ async def wallet_page(user_id: int, page: int):
         operation_names = {
             "purchase": "Покупка",
             "admin_grant": "Начисление владельцу",
-            "referral_reward": "Реферальная награда",
             "spend": "Использование",
             "refund": "Возврат"
         }
 
         item_names = {
-            "alias_message": "Сообщение с псевдонимом",
             "postcard": "Открытка"
         }
 
@@ -4026,8 +1902,7 @@ async def wallet_page(user_id: int, page: int):
         text += "\n📜 На этой странице больше нет операций.\n"
 
     text += (
-        "\nБаланс пополняется покупками "
-        "и реферальными наградами."
+        "\nПополнить баланс открыток можно за Telegram Stars."
     )
 
     buttons = []
@@ -4045,7 +1920,7 @@ async def wallet_page(user_id: int, page: int):
             text=f"{product['title']} · {quantity} шт. за {price} ⭐",
             callback_data=f"buy_{key}:{quantity}",
         )]
-        for key, product in STAR_PRODUCTS.items()
+        for key, product in STAR_PRODUCTS.items() if key == "postcard"
         for quantity, price in product["prices"].items()
     ]
     package_buttons.append([InlineKeyboardButton(
@@ -4162,34 +2037,6 @@ async def main():
     logging.info("Таблица пользователей готова")
     async with db_pool.acquire() as connection:
         await connection.execute("""
-            CREATE TABLE IF NOT EXISTS messages (
-                id BIGSERIAL PRIMARY KEY,
-                sender_id BIGINT NOT NULL,
-                recipient_id BIGINT NOT NULL,
-                text TEXT NOT NULL,
-                created_at TIMESTAMPTZ DEFAULT NOW(),
-                is_delivered BOOLEAN DEFAULT FALSE
-            )
-        """)
-
-    logging.info("Таблица сообщений готова")
-
-    async with db_pool.acquire() as connection:
-        await connection.execute("""
-            CREATE TABLE IF NOT EXISTS dialogs (
-                id BIGSERIAL PRIMARY KEY,
-                user1_id BIGINT NOT NULL,
-                user2_id BIGINT NOT NULL,
-                created_at TIMESTAMPTZ DEFAULT NOW(),
-                is_active BOOLEAN DEFAULT TRUE,
-                UNIQUE (user1_id, user2_id)
-            )
-        """)
-
-    logging.info("Таблица диалогов готова")
-
-    async with db_pool.acquire() as connection:
-        await connection.execute("""
             CREATE TABLE IF NOT EXISTS user_blocks (
                 id BIGSERIAL PRIMARY KEY,
                 blocker_id BIGINT NOT NULL,
@@ -4202,16 +2049,7 @@ async def main():
 
     logging.info("Таблица блокировок готова")
 
-    async with db_pool.acquire() as connection:
-        await connection.execute("""
-            ALTER TABLE messages
-            ADD COLUMN IF NOT EXISTS dialog_id BIGINT
-            REFERENCES dialogs(id),
-            ADD COLUMN IF NOT EXISTS sender_alias TEXT
-        """)
-
     app = web.Application(client_max_size=3 * 1024 * 1024)
-    app.cleanup_ctx.append(alias_referral_retry_context)
 
     async def health_check(request):
         return web.Response(text="Moodly is running")
