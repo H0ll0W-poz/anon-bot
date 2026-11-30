@@ -600,6 +600,19 @@ async def receive_alias_message(
         )
         return
 
+    preview_text = (
+        "📨 Предпросмотр сообщения:\n\n"
+        f"🎭 От: {alias}\n"
+        f"💬 {text}\n\n"
+        "Отправить это сообщение?"
+    )
+    if len(preview_text.encode("utf-16-le")) // 2 > 4096:
+        await message.answer(
+            "Предпросмотр не помещается в одно сообщение Telegram. "
+            "Сократи текст и отправь его ещё раз."
+        )
+        return
+
     preview_id = secrets.token_urlsafe(9)
     await state.update_data(alias_message_text=text, alias_preview_id=preview_id)
 
@@ -622,10 +635,7 @@ async def receive_alias_message(
     )
 
     await message.answer(
-        "📨 Предпросмотр сообщения:\n\n"
-        f"🎭 От: {alias}\n"
-        f"💬 {text}\n\n"
-        "Отправить это сообщение?",
+        preview_text,
         reply_markup=keyboard
     )
 
