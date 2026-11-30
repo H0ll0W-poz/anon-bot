@@ -238,6 +238,42 @@ anonymous_message_menu = ReplyKeyboardMarkup(
 )
 
 
+send_message_menu = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text="🔎 Написать по username")],
+        [KeyboardButton(text="⬅️ Главное меню")],
+    ],
+    resize_keyboard=True,
+)
+
+menu_button_texts = {
+    button.text
+    for menu in (main_menu, anonymous_message_menu, send_message_menu)
+    for row in menu.keyboard
+    for button in row
+}
+
+
+@dp.message.outer_middleware()
+async def exit_username_search_on_menu_button(handler, message, data):
+    if (
+        data.get("raw_state") == SendMessageState.waiting_for_username.state
+        and message.text in menu_button_texts
+    ):
+        await data["state"].clear()
+        data["raw_state"] = None
+
+    return await handler(message, data)
+
+
+@dp.message(lambda message: message.text == "✉️ Отправить сообщение")
+async def choose_message_recipient(message: Message):
+    await message.answer(
+        "Выбери поиск по username или открой персональную ссылку ANON получателя.",
+        reply_markup=send_message_menu
+    )
+
+
 # START
 @dp.message(CommandStart())
 async def start_handler(
@@ -369,14 +405,6 @@ async def receive_username(
 ):
     if not message.text:
         await message.answer("Введи текстовый username.")
-        return
-
-    if message.text == "⬅️ Главное меню":
-        await state.clear()
-        await message.answer(
-            "Главное меню ANON.",
-            reply_markup=main_menu
-        )
         return
 
     username = message.text.strip().lstrip("@").lower()
@@ -2493,27 +2521,11 @@ async def settings_handler(message: Message):
     )
 
 @dp.callback_query(lambda callback: callback.data == "back_to_main_menu")
-async def back_to_main_menu_handler(callback: CallbackQuery):
-    keyboard = ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(text="✉️ Отправить сообщение"),
-                KeyboardButton(text="📬 Мои диалоги")
-            ],
-            [
-                KeyboardButton(text="👤 Профиль"),
-                KeyboardButton(text="⚙️ Настройки")
-            ],
-            [
-                KeyboardButton(text="ℹ️ Помощь")
-            ]
-        ],
-        resize_keyboard=True
-    )
-
+async def back_to_main_menu_handler(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
     await callback.message.answer(
         "🏠 Главное меню",
-        reply_markup=keyboard
+        reply_markup=main_menu
     )
 
     await callback.answer()
