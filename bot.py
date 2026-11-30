@@ -5,10 +5,12 @@ import os
 import secrets
 import asyncpg
 from datetime import datetime
+from io import BytesIO
 from urllib.parse import urlencode
 
 from dotenv import load_dotenv
 from aiohttp import web
+from PIL import Image, ImageDraw
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import (
@@ -25,6 +27,7 @@ from aiogram.types import (
     KeyboardButton,
     InlineKeyboardMarkup,
     InlineKeyboardButton,
+    BufferedInputFile,
     LabeledPrice,
     PreCheckoutQuery,
 )
@@ -38,6 +41,11 @@ from aiogram.fsm.context import FSMContext
 load_dotenv()
 ADMIN_ID = 5079879936
 ALIAS_STAR_PRICES = {1: 5, 5: 20, 10: 30}
+POSTCARD_TEMPLATES = {
+    "sun": ("☀️ Солнечный привет", "#FFE5AE", "#EE962D", "#9E4716"),
+    "heart": ("💗 Тёплые слова", "#FAD8E5", "#D34E78", "#952E58"),
+    "stars": ("✨ Звёздное небо", "#252857", "#FED782", "#9098DC"),
+}
 ALIAS_PURCHASE_DESCRIPTION = "Покупка сообщений с псевдонимом за "
 PAYMENT_SUPPORT_HEADER = "Обращение по оплате ANON\nTelegram ID: "
 ALIAS_PURCHASE_TERMS = (
@@ -244,6 +252,7 @@ class SendMessageState(StatesGroup):
     waiting_for_bio = State()
     waiting_for_alias = State()
     waiting_for_alias_message = State()
+    waiting_for_postcard_caption = State()
 
 
 
@@ -262,6 +271,7 @@ main_menu = ReplyKeyboardMarkup(
             KeyboardButton(text="👛 Мой кошелёк"),
             KeyboardButton(text="⚙️ Настройки"),
         ],
+        [KeyboardButton(text="💌 Отправить открытку")],
     ],
     resize_keyboard=True,
 )
@@ -272,6 +282,7 @@ anonymous_message_menu = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="✉️ Написать анонимно")],
         [KeyboardButton(text="🎭 С псевдонимом")],
+        [KeyboardButton(text="💌 Отправить открытку")],
         [KeyboardButton(text="⬅️ Главное меню")],
     ],
     resize_keyboard=True,
@@ -677,11 +688,14 @@ async def begin_username_search(
     message: Message,
     state: FSMContext,
     *,
-    alias_username_search: bool = False
+    alias_username_search: bool = False,
+    postcard_username_search: bool = False,
 ):
     await state.clear()
     if alias_username_search:
         await state.update_data(alias_username_search=True)
+    if postcard_username_search:
+        await state.update_data(postcard_username_search=True)
     await state.set_state(SendMessageState.waiting_for_username)
 
     await message.answer(
@@ -738,6 +752,11 @@ async def receive_username(
         await begin_alias_message(message, state)
         return
 
+    if data.get("postcard_username_search"):
+        await state.set_state(None)
+        await begin_postcard(message, state)
+        return
+
     await state.set_state(SendMessageState.waiting_for_text)
 
     await message.answer(
@@ -745,6 +764,218 @@ async def receive_username(
         "✍️ Напиши анонимное сообщение или выбери «🎭 С псевдонимом».",
         reply_markup=anonymous_message_menu
     )
+
+def render_postcard(template: str) -> BufferedInputFile:
+    _, background, accent, border = POSTCARD_TEMPLATES[template]
+    card = Image.new("RGB", (900, 600), background)
+    draw = ImageDraw.Draw(card)
+    draw.rounded_rectangle((35, 35, 865, 565), radius=38, outline=border, width=4)
+    draw.rounded_rectangle((53, 53, 847, 547), radius=30, outline=border, width=2)
+
+    if template == "sun":
+        draw.ellipse((315, 165, 585, 435), fill=accent)
+        for x, y in ((240, 300), (660, 300), (450, 104), (450, 496),
+                     (297, 147), (603, 147), (297, 453), (603, 453)):
+            draw.ellipse((x - 11, y - 11, x + 11, y + 11), fill=border)
+    elif template == "heart":
+        draw.ellipse((290, 165, 470, 345), fill=accent)
+        draw.ellipse((430, 165, 610, 345), fill=accent)
+        draw.polygon(((299, 295), (601, 295), (450, 455)), fill=accent)
+    else:
+        for x, y, size in ((200, 215, 32), (325, 360, 50), (450, 260, 105),
+                           (600, 155, 37), (685, 390, 61), (231, 437, 26)):
+            inset = size // 4
+            draw.polygon(((x, y - size), (x + inset, y - inset), (x + size, y),
+                          (x + inset, y + inset), (x, y + size), (x - inset, y + inset),
+                          (x - size, y), (x - inset, y - inset)), fill=accent)
+
+    output = BytesIO()
+    card.save(output, format="PNG")
+    return BufferedInputFile(output.getvalue(), filename=f"anon-postcard-{template}.png")
+
+
+@dp.message(F.text == "💌 Отправить открытку")
+async def begin_postcard(message: Message, state: FSMContext):
+    data = await state.get_data()
+    recipient_id = data.get("recipient_id")
+    if not recipient_id:
+        await begin_username_search(message, state, postcard_username_search=True)
+        return
+
+    await state.clear()
+    draft = secrets.token_urlsafe(9)
+    await state.set_data({"recipient_id": recipient_id, "postcard_draft": draft})
+    await message.answer(
+        "💌 Выбери готовую открытку. Отправка стоит 1 открытку из кошелька.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=design[0], callback_data=f"postcard_pick:{draft}:{key}")]
+            for key, design in POSTCARD_TEMPLATES.items()
+        ]),
+    )
+
+
+@dp.callback_query(F.data.startswith("postcard_pick:"))
+async def pick_postcard(callback: CallbackQuery, state: FSMContext):
+    draft, _, template = callback.data.removeprefix("postcard_pick:").partition(":")
+    data = await state.get_data()
+    if draft != data.get("postcard_draft") or template not in POSTCARD_TEMPLATES:
+        await callback.answer("Этот выбор открытки устарел.", show_alert=True)
+        return
+    await state.update_data(postcard_template=template, postcard_preview=None)
+    await state.set_state(SendMessageState.waiting_for_postcard_caption)
+    await callback.answer()
+    await callback.message.answer(
+        "Напиши подпись до 900 символов или отправь «-», чтобы оставить открытку без подписи."
+    )
+
+
+@dp.message(SendMessageState.waiting_for_postcard_caption)
+async def preview_postcard(message: Message, state: FSMContext):
+    caption = (message.text or "").strip()
+    if not caption or len(caption.encode("utf-16-le")) // 2 > 900:
+        await message.answer("Введи подпись до 900 символов или отправь «-».")
+        return
+
+    data = await state.get_data()
+    template = data.get("postcard_template")
+    if template not in POSTCARD_TEMPLATES or not data.get("recipient_id"):
+        await state.clear()
+        await message.answer("Открой отправку открытки заново.", reply_markup=main_menu)
+        return
+
+    caption = "" if caption == "-" else caption
+    preview = secrets.token_urlsafe(9)
+    await state.update_data(postcard_caption=caption, postcard_preview=preview)
+    await message.answer_photo(
+        render_postcard(template),
+        caption="💌 Предпросмотр открытки" + (f"\n\n{caption}" if caption else ""),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Отправить · 1 💌", callback_data=f"postcard_send:{preview}"),
+            InlineKeyboardButton(text="❌ Отмена", callback_data=f"postcard_cancel:{preview}"),
+        ]]),
+    )
+
+
+@dp.callback_query(F.data.startswith(("postcard_send:", "postcard_cancel:")))
+async def finish_postcard(callback: CallbackQuery, state: FSMContext):
+    action, _, preview = callback.data.partition(":")
+    data = await state.get_data()
+    if not preview or preview != data.get("postcard_preview"):
+        await callback.answer("Этот предпросмотр устарел.", show_alert=True)
+        return
+
+    await state.clear()
+    if action == "postcard_cancel":
+        await callback.answer("Отправка отменена. Баланс сохранён.", show_alert=True)
+        return
+
+    sender_id = callback.from_user.id
+    recipient_id = data["recipient_id"]
+    if sender_id == recipient_id:
+        await callback.answer("Нельзя отправить открытку себе.", show_alert=True)
+        return
+
+    photo = render_postcard(data["postcard_template"])
+    try:
+        async with db_pool.acquire() as connection:
+            async with connection.transaction():
+                allowed = await connection.fetchval(
+                    """
+                    SELECT EXISTS (SELECT 1 FROM users WHERE telegram_id = $2)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM user_blocks WHERE blocker_id = $2 AND blocked_id = $1
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM users WHERE telegram_id = $1 AND banned_until > NOW()
+                       )
+                    """,
+                    sender_id,
+                    recipient_id,
+                )
+                if not allowed:
+                    await callback.answer("Отправка этому получателю недоступна.", show_alert=True)
+                    return
+
+                spent = await connection.fetchval(
+                    """
+                    INSERT INTO wallet_transactions
+                        (telegram_id, item_type, amount, operation, payment_id, description)
+                    VALUES ($1, 'postcard', 1, 'spend', $2, 'Отправка открытки')
+                    ON CONFLICT (payment_id) DO NOTHING
+                    RETURNING id
+                    """,
+                    sender_id,
+                    f"postcard_spend:{preview}",
+                )
+                if spent is None:
+                    await callback.answer("Эта открытка уже обработана.", show_alert=True)
+                    return
+                balance = await connection.fetchval(
+                    """
+                    UPDATE users SET postcards_balance = postcards_balance - 1
+                    WHERE telegram_id = $1 AND postcards_balance > 0
+                    RETURNING postcards_balance
+                    """,
+                    sender_id,
+                )
+                if balance is None:
+                    raise InsufficientPostcards
+    except InsufficientPostcards:
+        await callback.answer("В кошельке нет открыток.", show_alert=True)
+        return
+    except Exception:
+        logging.exception("Не удалось подготовить отправку открытки")
+        await callback.answer("Не удалось подготовить отправку открытки.", show_alert=True)
+        return
+
+    try:
+        await callback.answer("Отправляем открытку…")
+    except TelegramAPIError:
+        logging.warning("Не удалось подтвердить нажатие для открытки %s", preview)
+
+    caption = data["postcard_caption"]
+    try:
+        await bot.send_photo(
+            recipient_id, photo,
+            caption="💌 Тебе пришла анонимная открытка!" + (f"\n\n{caption}" if caption else ""),
+        )
+    except (TelegramBadRequest, TelegramForbiddenError):
+        try:
+            async with db_pool.acquire() as connection:
+                async with connection.transaction():
+                    refunded = await connection.fetchval(
+                        """
+                        INSERT INTO wallet_transactions
+                            (telegram_id, item_type, amount, operation, payment_id, description)
+                        VALUES ($1, 'postcard', 1, 'refund', $2, 'Открытка не доставлена')
+                        ON CONFLICT (payment_id) DO NOTHING
+                        RETURNING id
+                        """,
+                        sender_id,
+                        f"postcard_refund:{preview}",
+                    )
+                    if refunded is not None:
+                        await connection.execute(
+                            "UPDATE users SET postcards_balance = postcards_balance + 1 WHERE telegram_id = $1",
+                            sender_id,
+                        )
+        except Exception:
+            logging.exception("Не удалось вернуть открытку %s", preview)
+            result = "⚠️ Telegram отклонил открытку. Не удалось подтвердить возврат."
+        else:
+            result = "⚠️ Telegram отклонил открытку. Она возвращена в кошелёк."
+    except TelegramAPIError:
+        logging.exception("Неизвестен результат отправки открытки %s", preview)
+        result = "⚠️ Не удалось определить результат доставки. Проверь у получателя перед повторной отправкой."
+    else:
+        result = "✅ Открытка отправлена. Списана 1 открытка."
+
+    await callback.message.answer(result, reply_markup=main_menu)
+
+
+class InsufficientPostcards(Exception):
+    pass
+
 
 # Начало написания анонимного сообщения
 @dp.message(lambda message: message.text == "✉️ Написать анонимно")

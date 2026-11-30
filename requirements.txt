@@ -2,3 +2,4 @@ aiogram==3.34.0
 python-dotenv
 asyncpg
 aiohttp
+Pillow
