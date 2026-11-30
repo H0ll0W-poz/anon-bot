@@ -652,6 +652,26 @@ async def claim_owner_credits(message: Message):
         await message.answer("✅ В кошелёк начислены 1000 сообщений с псевдонимом и 1000 открыток.")
 
 
+async def register_moodly_user(telegram_id: int, username: str | None):
+    async with db_pool.acquire() as connection:
+        new_ref_code = secrets.token_urlsafe(9)
+
+        return await connection.fetchrow(
+            """
+            INSERT INTO users (telegram_id, username, ref_code)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (telegram_id)
+            DO UPDATE SET
+                username = EXCLUDED.username,
+                ref_code = COALESCE(users.ref_code, EXCLUDED.ref_code)
+            RETURNING (xmax = 0) AS is_new, ref_code
+            """,
+            telegram_id,
+            username,
+            new_ref_code
+        )
+
+
 @dp.message(CommandStart())
 async def start_handler(
     message: Message,
@@ -732,24 +752,7 @@ async def start_handler(
         )
         return
 
-    # Обычная регистрация
-    async with db_pool.acquire() as connection:
-        new_ref_code = secrets.token_urlsafe(9)
-
-        result = await connection.fetchrow(
-            """
-            INSERT INTO users (telegram_id, username, ref_code)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (telegram_id)
-            DO UPDATE SET
-                username = EXCLUDED.username,
-                ref_code = COALESCE(users.ref_code, EXCLUDED.ref_code)
-            RETURNING (xmax = 0) AS is_new, ref_code
-            """,
-            user.id,
-            user.username,
-            new_ref_code
-        )
+    result = await register_moodly_user(user.id, user.username)
 
     if result["is_new"]:
         link = f"https://t.me/{bot_username}?start={result['ref_code']}" if bot_username else None
@@ -1034,8 +1037,18 @@ async def open_shared_postcard(message: Message, token: str):
                 text="Открыть открытку",
                 web_app=WebAppInfo(url=f"{app_url}/postcards/view?{params}"),
             )
+        ], [
+            InlineKeyboardButton(text="Создать свою открытку", callback_data="postcard_create_own"),
         ]]),
     )
+
+
+@dp.callback_query(F.data == "postcard_create_own", F.message.chat.type == "private")
+async def create_postcard_from_received_card(callback: CallbackQuery, state: FSMContext):
+    user = callback.from_user
+    await register_moodly_user(user.id, user.username)
+    await callback.answer()
+    await open_postcard_editor(callback.message, state, recipient_id=None)
 
 
 async def shared_postcard_viewer(request: web.Request):
