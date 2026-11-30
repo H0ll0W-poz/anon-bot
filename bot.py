@@ -38,6 +38,7 @@ from aiogram.fsm.context import FSMContext
 load_dotenv()
 ADMIN_ID = 5079879936
 ALIAS_STAR_PRICES = {1: 5, 5: 20, 10: 30}
+ALIAS_PURCHASE_DESCRIPTION = "Покупка сообщений с псевдонимом за "
 PAYMENT_SUPPORT_HEADER = "Обращение по оплате ANON\nTelegram ID: "
 ALIAS_PURCHASE_TERMS = (
     "Покупка ANON оплачивается в Telegram Stars. После подтверждения оплаты "
@@ -434,7 +435,7 @@ async def credit_alias_purchase(message: Message):
                 user_id,
                 quantity,
                 payment.telegram_payment_charge_id,
-                f"Покупка сообщений с псевдонимом за {payment.total_amount} Stars",
+                f"{ALIAS_PURCHASE_DESCRIPTION}{payment.total_amount} Stars",
             )
             if transaction_id is None:
                 return
@@ -3089,7 +3090,7 @@ async def wallet_page(user_id: int, page: int):
 
         transactions = await connection.fetch(
             """
-            SELECT item_type, amount, operation, created_at
+            SELECT item_type, amount, operation, description, created_at
             FROM wallet_transactions
             WHERE telegram_id = $1
             ORDER BY created_at DESC, id DESC
@@ -3134,10 +3135,21 @@ async def wallet_page(user_id: int, page: int):
             )
 
             date = transaction["created_at"].strftime("%d.%m.%Y")
+            price_label = ""
+            description = transaction["description"] or ""
+            if (
+                transaction["operation"] == "purchase"
+                and transaction["item_type"] == "alias_message"
+                and description.startswith(ALIAS_PURCHASE_DESCRIPTION)
+                and description.endswith(" Stars")
+            ):
+                stars = description.removeprefix(ALIAS_PURCHASE_DESCRIPTION).removesuffix(" Stars")
+                if stars.isascii() and stars.isdecimal():
+                    price_label = f" · {stars} ⭐"
 
             text += (
                 f"\n{sign}{transaction['amount']} — {item}\n"
-                f"{operation} · {date}\n"
+                f"{operation}{price_label} · {date}\n"
             )
 
     elif page == 0:
