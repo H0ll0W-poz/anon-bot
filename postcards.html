@@ -42,6 +42,7 @@ nav button,.actions button{padding-inline:12px}
 <div class="actions">
 <button id="addText" type="button">+ Текст</button>
 <button id="removeText" type="button">Удалить текст</button>
+<button id="restoreText" type="button" hidden>Вернуть удалённый текст</button>
 </div>
 <label>Текстовый блок<select id="textBlock"></select></label>
 <label>Текст<textarea id="caption" maxlength="1000" rows="3" placeholder="Напиши пожелание"></textarea></label>
@@ -59,7 +60,7 @@ const {
   card, template, image, imageControls, zoom, offsetX, offsetY, remove,
   background, ink, caption, size, style, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
-  movePageEarlier, movePageLater, duplicatePage, restorePage,
+  movePageEarlier, movePageLater, duplicatePage, restorePage, restoreText,
 } = elements;
 const presets = {
   sun: ['#ffe5ae', '#a65014', '☀'],
@@ -263,6 +264,8 @@ function syncText() {
   textBlock.disabled = !current;
   removeText.disabled = !current;
   addText.disabled = page().blocks.length >= MAX_BLOCKS;
+  restoreText.hidden = !page().deletedText;
+  restoreText.disabled = page().blocks.length >= MAX_BLOCKS;
   refresh();
 }
 
@@ -308,7 +311,7 @@ addPage.addEventListener('click', () => {
 duplicatePage.addEventListener('click', () => {
   if (uploading || pages.length >= MAX_PAGES) return;
   const source = page();
-  const copy = {...source, blocks: source.blocks.map(layer => ({...layer}))};
+  const copy = {...source, blocks: source.blocks.map(layer => ({...layer})), deletedText: undefined};
   pages.splice(pageIndex + 1, 0, copy);
   goTo(pageIndex + 1);
 });
@@ -344,9 +347,22 @@ addText.addEventListener('click', () => {
   caption.focus();
 });
 removeText.addEventListener('click', () => {
-  if (!block()) return;
-  page().blocks.splice(page().selected, 1);
-  page().selected = Math.min(page().selected, page().blocks.length - 1);
+  if (uploading || !block()) return;
+  const surface = page();
+  const index = surface.selected;
+  const [layer] = surface.blocks.splice(index, 1);
+  surface.deletedText = {layer, index};
+  surface.selected = Math.min(index, surface.blocks.length - 1);
+  syncText();
+});
+restoreText.addEventListener('click', () => {
+  const surface = page();
+  if (uploading || !surface.deletedText || surface.blocks.length >= MAX_BLOCKS) return;
+  const {layer, index} = surface.deletedText;
+  surface.selected = Math.min(index, surface.blocks.length);
+  surface.blocks.splice(surface.selected, 0, layer);
+  surface.deletedText = undefined;
+  surface.selectedImage = false;
   syncText();
 });
 textBlock.addEventListener('change', () => {
