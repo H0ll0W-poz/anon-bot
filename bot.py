@@ -232,6 +232,7 @@ main_menu = ReplyKeyboardMarkup(
 anonymous_message_menu = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="✉️ Написать анонимно")],
+        [KeyboardButton(text="🎭 С псевдонимом")],
         [KeyboardButton(text="⬅️ Главное меню")],
     ],
     resize_keyboard=True,
