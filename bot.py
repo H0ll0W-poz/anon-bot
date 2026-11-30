@@ -10,7 +10,11 @@ from dotenv import load_dotenv
 from aiohttp import web
 
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+)
 from aiogram.filters import CommandStart
 from aiogram.filters.command import CommandObject
 from aiogram.types import (
@@ -875,9 +879,10 @@ async def confirm_alias_send(
                             sender_id,
                             recipient_id,
                             text,
-                            sender_alias
+                            sender_alias,
+                            delivery_status
                         )
-                        VALUES ($1, $2, $3, $4, $5)
+                        VALUES ($1, $2, $3, $4, $5, 'pending')
                         RETURNING id
                         """,
                         dialog_id,
@@ -934,6 +939,55 @@ async def confirm_alias_send(
                 f"{alias_message_text}"
             )
         )
+
+    except (TelegramBadRequest, TelegramForbiddenError):
+        try:
+            async with db_pool.acquire() as connection:
+                async with connection.transaction():
+                    refunded_message = await connection.fetchval(
+                        """
+                        UPDATE messages
+                        SET delivery_status = 'failed'
+                        WHERE id = $1 AND sender_id = $2
+                          AND delivery_status = 'pending'
+                        RETURNING id
+                        """,
+                        message_id,
+                        sender_id,
+                    )
+                    if refunded_message is not None:
+                        await connection.execute(
+                            """
+                            UPDATE users
+                            SET alias_messages_balance = alias_messages_balance + 1
+                            WHERE telegram_id = $1
+                            """,
+                            sender_id,
+                        )
+                        await connection.execute(
+                            """
+                            INSERT INTO wallet_transactions (
+                                telegram_id, item_type, amount, operation,
+                                payment_id, description
+                            )
+                            VALUES ($1, 'alias_message', 1, 'refund', $2, $3)
+                            """,
+                            sender_id,
+                            f"alias_refund:{message_id}",
+                            "Возврат за недоставленное сообщение с псевдонимом",
+                        )
+        except Exception:
+            logging.exception("Не удалось вернуть списание за сообщение %s", message_id)
+            reply = "⚠️ Telegram отклонил сообщение. Не удалось подтвердить возврат."
+        else:
+            if refunded_message is not None:
+                reply = "⚠️ Telegram отклонил сообщение. 1 возможность возвращена в кошелёк."
+            else:
+                reply = "⚠️ Telegram отклонил сообщение. Проверь историю в кошельке."
+
+        await state.clear()
+        await callback.message.answer(reply)
+        return
 
     except Exception:
         logging.exception(
