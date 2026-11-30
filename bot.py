@@ -268,6 +268,18 @@ async def exit_username_search_on_menu_button(handler, message, data):
     return await handler(message, data)
 
 
+@dp.message(lambda message: message.text == "⬅️ Главное меню")
+async def back_to_main_menu(
+    message: Message,
+    state: FSMContext
+):
+    await state.clear()
+    await message.answer(
+        "Главное меню ANON.",
+        reply_markup=main_menu
+    )
+
+
 @dp.message(lambda message: message.text == "✉️ Отправить сообщение")
 async def choose_message_recipient(message: Message):
     await message.answer(
@@ -1030,14 +1042,6 @@ async def receive_anonymous_message(
     message: Message,
     state: FSMContext
 ):
-    if message.text == "⬅️ Главное меню":
-        await state.clear()
-        await message.answer(
-            "Главное меню ANON.",
-            reply_markup=main_menu
-        )
-        return
-
     if not message.text:
         await message.answer(
             "Пожалуйста, отправь текстовое сообщение."
@@ -1354,18 +1358,6 @@ async def receive_anonymous_message(
 
 
 # Возврат в главное меню
-@dp.message(lambda message: message.text == "⬅️ Главное меню")
-async def back_to_main_menu(
-    message: Message,
-    state: FSMContext
-):
-    await state.clear()
-    await message.answer(
-        "Главное меню ANON.",
-        reply_markup=main_menu
-    )
-
-
 # Мои диалоги — список переписок
 @dp.message(lambda message: message.text == "💬 Мои диалоги")
 async def my_dialogs_handler(message: Message):
@@ -2035,14 +2027,6 @@ async def receive_dialog_reply(
     message: Message,
     state: FSMContext
 ):
-    if message.text == "⬅️ Главное меню":
-        await state.clear()
-        await message.answer(
-            "Главное меню ANON.",
-            reply_markup=main_menu
-        )
-        return
-
     if not message.text:
         await message.answer(
             "Пожалуйста, отправь текстовое сообщение."
