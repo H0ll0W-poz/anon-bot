@@ -7,6 +7,7 @@ import time
 import logging
 import os
 import secrets
+import unicodedata
 import asyncpg
 from datetime import datetime
 from io import BytesIO
@@ -370,9 +371,71 @@ def star_purchase_package(payload: str, user_id: int, currency: str, total: int,
     return None
 
 
+MODERATION_NOTICE = (
+    "Сообщение не отправлено: автоматическая проверка отметила возможное нарушение правил Moodly. "
+    "Измени текст или посмотри правила в /terms."
+)
+UNSAFE_TEXT_PATTERNS = tuple(re.compile(pattern) for pattern in (
+    r"\b(?:я\s+)?(?:убью|зарежу|застрелю|покалечу|изобью|взорву)\s+(?:тебя|вас|твою\s+семью|твой\s+дом)\b",
+    r"\b(?:сдохни|убей\s+себя|покончи\s+с\s+собой)\b",
+    r"\b(?:скинь|переведи|заплати|плати|пришли)\b[^.!?]{0,70}\b(?:иначе|а\s+то)\b[^.!?]{0,70}\b(?:солью|опубликую|разошлю|выложу|расскажу|убью|изобью)\b",
+    r"\b(?:если\s+не\s+(?:заплатишь|переведешь|пришлешь)|не\s+заплатишь)\b[^.!?]{0,90}\b(?:солью|опубликую|разошлю|выложу|убью)\b",
+    r"\b(?:i(?:'ll| will)\s+(?:kill|shoot|stab)\s+(?:you|your family)|kill yourself)\b",
+    r"\b(?:pay me|send (?:me )?money)\b[^.!?]{0,80}\b(?:or else|or i(?:'ll| will))\b",
+))
+
+
+def violates_message_rules(text: str) -> bool:
+    normalized = unicodedata.normalize("NFKC", text).casefold().replace("ё", "е").replace("’", "'")
+    normalized = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
+    normalized = " ".join(normalized.split())
+    return any(pattern.search(normalized) for pattern in UNSAFE_TEXT_PATTERNS)
+
+
+SERVICE_TERMS_DRAFT = (
+    "📄 Пользовательское соглашение Moodly · проект\n\n"
+    "Moodly позволяет отправлять сообщения, пользоваться псевдонимом и создавать открытки. "
+    "Анонимность означает, что бот не показывает получателю Telegram-профиль отправителя "
+    "при анонимной отправке. При отправке ссылки из своего личного чата получатель видит твой аккаунт.\n\n"
+    "Запрещены угрозы, шантаж, травля, призывы к насилию или самоповреждению, "
+    "мошенничество, спам, материалы сексуальной эксплуатации и распространение чужих личных данных без основания. "
+    "Это относится и к открыткам. Автоматическая проверка может отклонить текст. "
+    "Жалобы на сообщения можно отправить кнопкой «Пожаловаться» в диалоге. "
+    "За нарушения доступ может быть ограничен.\n\n"
+)
+PRIVACY_DRAFT = (
+    "🔐 Политика конфиденциальности Moodly · проект\n\n"
+    "Для работы сервиса Moodly обрабатывает Telegram ID, имя пользователя, данные профиля и приглашений, "
+    "сообщения, сведения о доставке и жалобах, ссылки на открытки и идентификаторы их изображений, "
+    "баланс и идентификаторы платежей Telegram Stars. Это нужно для доставки, работы кошелька, "
+    "поддержки и модерации. Черновики редактора могут сохраняться на устройстве.\n\n"
+    "Текст проверяется в Moodly. Если пользователь подаёт жалобу, сведения из неё могут быть доступны модератору. "
+    "Для работы сервиса используются Telegram, Render и Supabase. Правила сервиса — /terms.\n\n"
+    "Для вопроса о данных, доступа к ним или удаления отправь /privacy и описание запроса. "
+    "Не присылай пароль, код входа или данные банковской карты."
+)
+
+
+@dp.message(Command("privacy"), F.chat.type == "private")
+async def privacy_policy(message: Message, command: CommandObject):
+    if not command.args:
+        await message.answer(PRIVACY_DRAFT)
+        return
+    try:
+        await bot.send_message(
+            ADMIN_ID,
+            f"Запрос о данных Moodly · Telegram ID {message.from_user.id}\n\n{command.args[:1500]}",
+        )
+    except TelegramAPIError:
+        logging.exception("Не удалось передать запрос о данных Moodly")
+        await message.answer("Запрос не доставлен. Попробуй позже.")
+        return
+    await message.answer("Запрос передан владельцу Moodly.")
+
+
 @dp.message(Command("terms"))
 async def purchase_terms(message: Message):
-    await message.answer(PURCHASE_TERMS)
+    await message.answer(SERVICE_TERMS_DRAFT + PURCHASE_TERMS + "\n\nПолитика конфиденциальности — /privacy.")
 
 
 @dp.callback_query(F.data.startswith(("buy_alias:", "buy_postcard:", "pay_alias:", "pay_postcard:")))
@@ -765,7 +828,8 @@ async def start_handler(
             "🎭 Общение под псевдонимом\n"
             "💌 Уникальные открытки\n"
             "🎁 Награды за приглашение друзей\n\n"
-            "Скажи то, на что раньше не решался.",
+            "Скажи то, на что раньше не решался.\n\n"
+            "Правила — /terms · Конфиденциальность — /privacy.",
             reply_markup=main_menu,
         )
         await message.answer(
@@ -1489,6 +1553,10 @@ async def receive_alias(
         )
         return
 
+    if violates_message_rules(alias):
+        await message.answer(MODERATION_NOTICE)
+        return
+
     await state.update_data(alias=alias)
 
     await state.set_state(
@@ -1519,6 +1587,10 @@ async def receive_alias_message(
         await message.answer(
             "Сообщение слишком длинное. Максимум — 4000 символов."
         )
+        return
+
+    if violates_message_rules(text):
+        await message.answer(MODERATION_NOTICE)
         return
 
     data = await state.get_data()
@@ -1621,6 +1693,10 @@ async def confirm_alias_send(
             "Данные отправки потерялись. Начни заново.",
             show_alert=True
         )
+        return
+
+    if violates_message_rules(alias) or violates_message_rules(alias_message_text):
+        await callback.answer(MODERATION_NOTICE, show_alert=True)
         return
 
     if callback.from_user.id == recipient_id:
@@ -2067,6 +2143,10 @@ async def receive_anonymous_message(
         await message.answer(
             "Пожалуйста, отправь текстовое сообщение."
         )
+        return
+
+    if violates_message_rules(message.text):
+        await message.answer(MODERATION_NOTICE)
         return
 
     data = await state.get_data()
@@ -3030,6 +3110,10 @@ async def receive_dialog_reply(
         await message.answer(
             "Пожалуйста, отправь текстовое сообщение."
         )
+        return
+
+    if violates_message_rules(message.text):
+        await message.answer(MODERATION_NOTICE)
         return
 
     data = await state.get_data()
