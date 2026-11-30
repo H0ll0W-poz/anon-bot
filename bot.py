@@ -604,12 +604,14 @@ async def claim_owner_credits(message: Message):
                     if wallet:
                         grants = await connection.fetch(
                             """
-                            INSERT INTO wallet_transactions
-                                (telegram_id, item_type, amount, operation, payment_id, description)
-                            VALUES
-                                ($1, 'alias_message', 1000, 'admin_grant', $2, 'Начисление владельцу ANON'),
-                                ($1, 'postcard', 1000, 'admin_grant', $3, 'Начисление владельцу ANON')
-                            ON CONFLICT (payment_id) DO NOTHING
+                            INSERT INTO owner_wallet_grants (telegram_id, item_type, amount)
+                            SELECT $1, grant.item_type, 1000
+                            FROM (VALUES ('alias_message', $2::text), ('postcard', $3::text))
+                                AS grant(item_type, legacy_id)
+                            WHERE NOT EXISTS (
+                                SELECT 1 FROM wallet_transactions WHERE payment_id = grant.legacy_id
+                            )
+                            ON CONFLICT (telegram_id, item_type) DO NOTHING
                             RETURNING item_type
                             """,
                             ADMIN_ID,
@@ -3449,9 +3451,17 @@ async def wallet_page(user_id: int, page: int):
         transactions = await connection.fetch(
             """
             SELECT item_type, amount, operation, description, created_at
-            FROM wallet_transactions
-            WHERE telegram_id = $1
-            ORDER BY created_at DESC, id DESC
+            FROM (
+                SELECT item_type::text, amount, operation::text, description, created_at,
+                       id AS transaction_id
+                FROM wallet_transactions
+                WHERE telegram_id = $1
+                UNION ALL
+                SELECT item_type, amount, 'admin_grant', NULL, created_at, NULL
+                FROM owner_wallet_grants
+                WHERE telegram_id = $1
+            ) AS history
+            ORDER BY created_at DESC, transaction_id DESC NULLS LAST, item_type
             LIMIT $2 OFFSET $3
             """,
             user_id,
@@ -3618,6 +3628,16 @@ async def main():
             ALTER TABLE users
             ADD COLUMN IF NOT EXISTS alias_referral_rewarded BOOLEAN NOT NULL DEFAULT FALSE,
             ADD COLUMN IF NOT EXISTS alias_referral_pending BOOLEAN NOT NULL DEFAULT FALSE
+        """)
+
+        await connection.execute("""
+            CREATE TABLE IF NOT EXISTS owner_wallet_grants (
+                telegram_id BIGINT NOT NULL,
+                item_type TEXT NOT NULL,
+                amount INTEGER NOT NULL CHECK (amount > 0),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (telegram_id, item_type)
+            )
         """)
 
     logging.info("Таблица пользователей готова")
