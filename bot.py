@@ -859,8 +859,8 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Этот предпросмотр устарел.", show_alert=True)
         return
 
-    await state.clear()
     if action == "postcard_cancel":
+        await state.clear()
         await callback.answer("Отправка отменена. Баланс сохранён.", show_alert=True)
         return
 
@@ -916,12 +916,19 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
                 if balance is None:
                     raise InsufficientPostcards
     except InsufficientPostcards:
-        await callback.answer("В кошельке нет открыток.", show_alert=True)
+        await callback.answer(
+            "В кошельке нет открыток. Предпросмотр сохранён. "
+            "После пополнения нажми «Отправить» снова.",
+            show_alert=True,
+        )
         return
     except Exception:
         logging.exception("Не удалось подготовить отправку открытки")
         await callback.answer("Не удалось подготовить отправку открытки.", show_alert=True)
         return
+
+    if (await state.get_data()).get("postcard_preview") == preview:
+        await state.clear()
 
     try:
         await callback.answer("Отправляем открытку…")
