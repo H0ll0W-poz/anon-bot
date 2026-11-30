@@ -46,6 +46,32 @@ const presets = {
 let artwork;
 let selection = 0;
 
+function wrapText(text, maxWidth) {
+  const lines = [];
+  const fits = value => ctx.measureText(value).width <= maxWidth;
+  for (const paragraph of text.split('\n')) {
+    let line = '';
+    for (const word of paragraph.trim().split(/\s+/u)) {
+      const candidate = line ? line + ' ' + word : word;
+      if (fits(candidate)) {
+        line = candidate;
+        continue;
+      }
+      if (line) lines.push(line);
+      line = '';
+      for (const character of word) {
+        if (line && !fits(line + character)) {
+          lines.push(line);
+          line = '';
+        }
+        line += character;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
 function draw() {
   const [, accent, symbol] = presets[template.value];
   ctx.fillStyle = background.value;
@@ -86,18 +112,7 @@ function draw() {
   const fontFamily = style.value === 'serif' ? 'serif' : 'system-ui';
   ctx.font = `${fontStyle} ${fontSize}px ${fontFamily}`;
   ctx.fillStyle = ink.value;
-  const lines = [];
-  for (const paragraph of caption.value.trim().split('\n')) {
-    let line = '';
-    for (const character of paragraph) {
-      if (line && ctx.measureText(line + character).width > 760) {
-        lines.push(line);
-        line = '';
-      }
-      line += character;
-    }
-    lines.push(line);
-  }
+  const lines = wrapText(caption.value.trim(), 760);
   const lineHeight = fontSize * 1.18;
   const fits = !hasText || lines.length * lineHeight <= 248;
   if (hasText) {
