@@ -23,6 +23,7 @@
 <div class="grid"><label>Фон<input id="background" type="color" value="#ffe5ae"></label><label>Цвет текста<input id="ink" type="color" value="#342447"></label></div>
 <label>Текст<textarea id="caption" maxlength="180" rows="2" placeholder="Напиши пожелание"></textarea></label>
 <div class="grid"><label>Размер<input id="size" type="range" min="24" max="68" value="42"></label><label>Стиль<select id="style"><option value="normal">Обычный</option><option value="bold">Жирный</option><option value="italic">Курсив</option><option value="serif">С засечками</option></select></label></div>
+<label>Выравнивание текста<select id="alignment"><option value="left">Слева</option><option value="center" selected>По центру</option><option value="right">Справа</option></select></label>
 <button id="preview" type="button">Предпросмотр в чате</button>
 <div id="status" role="status"></div>
 </main>
@@ -33,7 +34,7 @@ app?.expand();
 const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
 const {
   card, template, image, imageControls, zoom, offsetX, offsetY, remove,
-  background, ink, caption, size, style, preview, status,
+  background, ink, caption, size, style, alignment, preview, status,
 } = elements;
 const ctx = card.getContext('2d');
 const presets = {
@@ -104,7 +105,9 @@ function draw() {
     ctx.beginPath();
     ctx.rect(50, 304, 800, 248);
     ctx.clip();
-    lines.forEach((line, index) => ctx.fillText(line, 450, 312 + lineHeight * (index + 0.5)));
+    ctx.textAlign = alignment.value;
+    const textX = {left: 70, center: 450, right: 830}[alignment.value];
+    lines.forEach((line, index) => ctx.fillText(line, textX, 312 + lineHeight * (index + 0.5)));
     ctx.restore();
   }
   return fits;
@@ -115,7 +118,7 @@ function refresh() {
   preview.disabled = !fits;
   status.textContent = fits ? '' : 'Текст не помещается. Уменьши размер или сократи его.';
 }
-for (const control of [background, ink, caption, size, style, zoom, offsetX, offsetY]) {
+for (const control of [background, ink, caption, size, style, alignment, zoom, offsetX, offsetY]) {
   control.addEventListener('input', refresh);
 }
 template.addEventListener('change', () => {
