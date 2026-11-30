@@ -2936,10 +2936,30 @@ async def profile_handler(message: Message):
 
 
 # Кошелёк
+WALLET_PAGE_SIZE = 10
+
+
 @dp.message(lambda message: message.text == "👛 Мой кошелёк")
 async def wallet_handler(message: Message):
-    user = message.from_user
+    text, keyboard = await wallet_page(message.from_user.id, 0)
+    await message.answer(text, reply_markup=keyboard)
 
+
+@dp.callback_query(
+    lambda callback: (callback.data or "").startswith("wallet_page:")
+)
+async def wallet_page_handler(callback: CallbackQuery):
+    page_number = callback.data.removeprefix("wallet_page:")
+    if not page_number.isascii() or not page_number.isdecimal() or len(page_number) > 8:
+        await callback.answer("Страница недоступна.", show_alert=True)
+        return
+
+    text, keyboard = await wallet_page(callback.from_user.id, int(page_number))
+    await callback.message.edit_text(text, reply_markup=keyboard)
+    await callback.answer()
+
+
+async def wallet_page(user_id: int, page: int):
     async with db_pool.acquire() as connection:
         wallet = await connection.fetchrow(
             """
@@ -2947,23 +2967,23 @@ async def wallet_handler(message: Message):
             FROM users
             WHERE telegram_id = $1
             """,
-            user.id
+            user_id
         )
+        if not wallet:
+            return "Кошелёк не найден. Напиши /start.", None
 
         transactions = await connection.fetch(
             """
-            SELECT item_type, amount, operation, description, created_at
+            SELECT item_type, amount, operation, created_at
             FROM wallet_transactions
             WHERE telegram_id = $1
-            ORDER BY created_at DESC
-            LIMIT 10
+            ORDER BY created_at DESC, id DESC
+            LIMIT $2 OFFSET $3
             """,
-            user.id
+            user_id,
+            WALLET_PAGE_SIZE + 1,
+            page * WALLET_PAGE_SIZE,
         )
-
-    if not wallet:
-        await message.answer("Кошелёк не найден. Напиши /start.")
-        return
 
     text = (
         "👛 МОЙ КОШЕЛЁК\n"
@@ -2973,7 +2993,7 @@ async def wallet_handler(message: Message):
     )
 
     if transactions:
-        text += "\n📜 ИСТОРИЯ ОПЕРАЦИЙ\n━━━━━━━━━━━━━━\n"
+        text += f"\n📜 ИСТОРИЯ ОПЕРАЦИЙ · {page + 1}\n━━━━━━━━━━━━━━\n"
 
         operation_names = {
             "purchase": "Покупка",
@@ -2987,7 +3007,7 @@ async def wallet_handler(message: Message):
             "postcard": "Открытка"
         }
 
-        for transaction in transactions:
+        for transaction in transactions[:WALLET_PAGE_SIZE]:
             sign = "-" if transaction["operation"] == "spend" else "+"
             operation = operation_names.get(
                 transaction["operation"],
@@ -3005,15 +3025,28 @@ async def wallet_handler(message: Message):
                 f"{operation} · {date}\n"
             )
 
-    else:
+    elif page == 0:
         text += "\n📜 История операций пока пуста.\n"
+    else:
+        text += "\n📜 На этой странице больше нет операций.\n"
 
     text += (
         "\nБаланс пополняется покупками "
         "и реферальными наградами."
     )
 
-    await message.answer(text)
+    buttons = []
+    if page > 0:
+        buttons.append(InlineKeyboardButton(
+            text="← Новее", callback_data=f"wallet_page:{page - 1}"
+        ))
+    if len(transactions) > WALLET_PAGE_SIZE:
+        buttons.append(InlineKeyboardButton(
+            text="Старее →", callback_data=f"wallet_page:{page + 1}"
+        ))
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[buttons]) if buttons else None
+    return text, keyboard
 
 
 # Запуск webhook
