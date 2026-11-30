@@ -38,6 +38,7 @@ from aiogram.fsm.context import FSMContext
 load_dotenv()
 ADMIN_ID = 5079879936
 ALIAS_STAR_PRICES = {1: 5, 5: 20, 10: 30}
+PAYMENT_SUPPORT_HEADER = "Обращение по оплате ANON\nTelegram ID: "
 ALIAS_PURCHASE_TERMS = (
     "Покупка ANON оплачивается в Telegram Stars. После подтверждения оплаты "
     "пакет начисляется в кошелёк этого аккаунта. Одна единица даёт право на "
@@ -456,7 +457,7 @@ async def credit_alias_purchase(message: Message):
         logging.warning("Покупка начислена, но уведомление не отправлено", exc_info=True)
 
 
-@dp.message(Command("paysupport"))
+@dp.message(Command("paysupport"), F.chat.type == "private")
 async def payment_support(message: Message, command: CommandObject):
     if not command.args:
         await message.answer(
@@ -470,16 +471,49 @@ async def payment_support(message: Message, command: CommandObject):
     try:
         await bot.send_message(
             ADMIN_ID,
-            f"Обращение по оплате ANON\nTelegram ID: {user_id}\n\n{details}",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Открыть профиль покупателя", url=f"tg://user?id={user_id}")
-            ]]),
+            f"{PAYMENT_SUPPORT_HEADER}{user_id}\n\n"
+            f"{details}\n\n"
+            "Чтобы ответить покупателю, ответь на это сообщение командой /payreply и добавь текст.",
         )
     except TelegramAPIError:
         logging.exception("Не удалось передать обращение по оплате владельцу ANON")
         await message.answer("Не удалось передать обращение. Попробуй немного позже.")
         return
     await message.answer("Обращение передано владельцу ANON.")
+
+
+@dp.message(Command("payreply"), F.chat.type == "private")
+async def reply_to_payment_support(message: Message, command: CommandObject):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("Команда доступна владельцу ANON.")
+        return
+
+    request = message.reply_to_message
+    if (
+        not request or not request.from_user or request.from_user.id != bot.id
+        or not request.text or not request.text.startswith(PAYMENT_SUPPORT_HEADER)
+    ):
+        await message.answer("Ответь командой /payreply на сообщение с обращением.")
+        return
+
+    customer_id = request.text.removeprefix(PAYMENT_SUPPORT_HEADER).partition("\n")[0]
+    if not customer_id.isascii() or not customer_id.isdecimal() or len(customer_id) > 16:
+        await message.answer("В обращении отсутствует корректный Telegram ID покупателя.")
+        return
+
+    reply = (command.args or "").strip()
+    if not reply or len(reply.encode("utf-16-le")) // 2 > 2000:
+        await message.answer("Добавь после /payreply текст ответа длиной до 2000 символов.")
+        return
+
+    try:
+        await bot.send_message(int(customer_id), f"💬 Поддержка ANON\n\n{reply}")
+    except TelegramAPIError:
+        logging.exception("Не удалось доставить ответ поддержки ANON")
+        await message.answer("Ответ не доставлен. Попробуй ещё раз.")
+        return
+
+    await message.answer("Ответ отправлен покупателю.")
 
 
 @dp.message(CommandStart())
