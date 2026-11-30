@@ -33,6 +33,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     BufferedInputFile,
     InputMediaPhoto,
+    LinkPreviewOptions,
     InlineQueryResultArticle,
     InputTextMessageContent,
     WebAppInfo,
@@ -3625,6 +3626,44 @@ async def wallet_page_handler(callback: CallbackQuery):
     await callback.answer()
 
 
+@dp.callback_query(F.data == "wallet_postcard_links", F.message.chat.type == "private")
+async def wallet_postcard_links(callback: CallbackQuery):
+    if not bot_username:
+        await callback.answer("Бот ещё запускается. Попробуй позже.", show_alert=True)
+        return
+
+    owner_id = callback.from_user.id
+    async with db_pool.acquire() as connection:
+        cards = await connection.fetch(
+            """
+            SELECT card.token, cardinality(card.photos) AS pages
+            FROM postcard_shares AS card
+            JOIN wallet_transactions AS debit
+              ON debit.telegram_id = card.owner_id
+             AND debit.payment_id = 'postcard_share:' || card.preview
+             AND debit.item_type = 'postcard' AND debit.operation = 'spend'
+            WHERE card.owner_id = $1
+            ORDER BY debit.created_at DESC, debit.id DESC
+            LIMIT 10
+            """,
+            owner_id,
+        )
+
+    if not cards:
+        await callback.answer("У тебя пока нет оплаченных ссылок на открытки.", show_alert=True)
+        return
+
+    await callback.answer()
+    lines = ["💌 Последние оплаченные ссылки на открытки", ""]
+    for card in cards:
+        link = f"https://t.me/{bot_username}?start=card_{card['token']}"
+        lines.append(f"Страниц: {card['pages']}\n{link}")
+    await callback.message.answer(
+        "\n\n".join(lines),
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
+
+
 async def wallet_page(user_id: int, page: int):
     async with db_pool.acquire() as connection:
         wallet = await connection.fetchrow(
@@ -3738,6 +3777,9 @@ async def wallet_page(user_id: int, page: int):
         for key, product in STAR_PRODUCTS.items()
         for quantity, price in product["prices"].items()
     ]
+    package_buttons.append([InlineKeyboardButton(
+        text="💌 Мои ссылки на открытки", callback_data="wallet_postcard_links",
+    )])
     if buttons:
         package_buttons.append(buttons)
     keyboard = InlineKeyboardMarkup(inline_keyboard=package_buttons)
