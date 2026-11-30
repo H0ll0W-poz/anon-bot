@@ -2,7 +2,7 @@
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Открытки ANON</title>
+<title>Открытки Moodly</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;background:var(--tg-theme-bg-color,#f7f2fa);color:var(--tg-theme-text-color,#261a30);font:16px system-ui}main{max-width:630px;margin:auto;padding:20px;display:grid;gap:16px}h1{margin:0;font-size:28px}canvas{width:100%;border-radius:16px;display:block}label{display:grid;gap:6px}input,textarea,select,button{font:inherit;max-width:100%}textarea,select,button{border:1px solid #91859a;border-radius:9px;padding:8px}textarea{width:100%;resize:vertical}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}button{background:var(--tg-theme-button-color,#634499);color:var(--tg-theme-button-text-color,#fff);min-height:46px;border:0}button:disabled{opacity:.55}#status:empty{display:none}
@@ -555,7 +555,7 @@ card.addEventListener('lostpointercapture', endPointer);
 
 preview.addEventListener('click', async () => {
   if (uploading || !app?.initData) {
-    if (!app?.initData) status.textContent = 'Открой редактор из чата с ANON.';
+    if (!app?.initData) status.textContent = 'Открой редактор из чата с Moodly.';
     return;
   }
   uploading = true;

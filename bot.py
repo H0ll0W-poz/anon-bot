@@ -64,13 +64,14 @@ STAR_PRODUCTS = {
         "purchase_description": "Покупка открыток за ",
     },
 }
-PAYMENT_SUPPORT_HEADER = "Обращение по оплате ANON\nTelegram ID: "
+PAYMENT_SUPPORT_HEADER = "Обращение по оплате Moodly\nTelegram ID: "
+LEGACY_PAYMENT_SUPPORT_HEADER = "Обращение по оплате ANON\nTelegram ID: "
 PURCHASE_TERMS = (
-    "Покупка ANON оплачивается в Telegram Stars. После подтверждения оплаты "
+    "Покупка Moodly оплачивается в Telegram Stars. После подтверждения оплаты "
     "пакет начисляется в кошелёк этого аккаунта. Одна единица даёт право на "
     "одну отправку выбранного типа: открытку или сообщение с псевдонимом. "
     "По вопросам оплаты и возврата "
-    "обращайся к владельцу ANON через /paysupport."
+    "обращайся к владельцу Moodly через /paysupport."
 )
 
 TOKEN = os.getenv("BOT_TOKEN")
@@ -341,7 +342,7 @@ async def back_to_main_menu(
 ):
     await state.clear()
     await message.answer(
-        "Главное меню ANON.",
+        "Главное меню Moodly.",
         reply_markup=main_menu
     )
 
@@ -349,7 +350,7 @@ async def back_to_main_menu(
 @dp.message(lambda message: message.text == "✉️ Отправить сообщение")
 async def choose_message_recipient(message: Message):
     await message.answer(
-        "Выбери поиск по username или открой персональную ссылку ANON получателя.",
+        "Выбери поиск по username или открой персональную ссылку Moodly получателя.",
         reply_markup=send_message_menu
     )
 
@@ -400,7 +401,7 @@ async def open_star_package(callback: CallbackQuery):
     await bot.send_invoice(
         chat_id=user_id,
         title=title,
-        description=f"{title} в кошелёк ANON · {package} шт. Помощь с покупкой — /paysupport.",
+        description=f"{title} в кошелёк Moodly · {package} шт. Помощь с покупкой — /paysupport.",
         payload=f"{product_key}_v1:{package}:{user_id}",
         currency="XTR",
         prices=[LabeledPrice(label=title, amount=price)],
@@ -489,8 +490,8 @@ async def credit_star_purchase(message: Message):
 async def payment_support(message: Message, command: CommandObject):
     if not command.args:
         await message.answer(
-            "По покупкам помогает команда ANON. Telegram Support не обрабатывает покупки в ANON.\n\n"
-            "Чтобы передать обращение владельцу ANON, отправь /paysupport и описание проблемы."
+            "По покупкам помогает команда Moodly. Telegram Support не обрабатывает покупки в Moodly.\n\n"
+            "Чтобы передать обращение владельцу Moodly, отправь /paysupport и описание проблемы."
         )
         return
 
@@ -505,21 +506,22 @@ async def payment_support(message: Message, command: CommandObject):
             "или /payreply с текстом для покупателя.",
         )
     except TelegramAPIError:
-        logging.exception("Не удалось передать обращение по оплате владельцу ANON")
+        logging.exception("Не удалось передать обращение по оплате владельцу Moodly")
         await message.answer("Не удалось передать обращение. Попробуй немного позже.")
         return
-    await message.answer("Обращение передано владельцу ANON.")
+    await message.answer("Обращение передано владельцу Moodly.")
 
 
 def payment_support_customer(message: Message) -> int | None:
     request = message.reply_to_message
     if (
         not request or not request.from_user or request.from_user.id != bot.id
-        or not request.text or not request.text.startswith(PAYMENT_SUPPORT_HEADER)
+        or not request.text
+        or not request.text.startswith((PAYMENT_SUPPORT_HEADER, LEGACY_PAYMENT_SUPPORT_HEADER))
     ):
         return None
 
-    customer_id = request.text.removeprefix(PAYMENT_SUPPORT_HEADER).partition("\n")[0]
+    customer_id = request.text.split("\n", 2)[1].removeprefix("Telegram ID: ")
     if not customer_id.isascii() or not customer_id.isdecimal() or len(customer_id) > 16:
         return None
     return int(customer_id)
@@ -528,7 +530,7 @@ def payment_support_customer(message: Message) -> int | None:
 @dp.message(Command("payhistory"), F.chat.type == "private")
 async def show_payment_support_history(message: Message):
     if message.from_user.id != ADMIN_ID:
-        await message.answer("Команда доступна владельцу ANON.")
+        await message.answer("Команда доступна владельцу Moodly.")
         return
 
     customer_id = payment_support_customer(message)
@@ -560,13 +562,13 @@ async def show_payment_support_history(message: Message):
         f"ID платежа: {purchase['payment_id'] or 'нет данных'}"
         for purchase in purchases
     )
-    await message.answer(f"Последние покупки ANON\nTelegram ID: {customer_id}\n\n{history}")
+    await message.answer(f"Последние покупки Moodly\nTelegram ID: {customer_id}\n\n{history}")
 
 
 @dp.message(Command("payreply"), F.chat.type == "private")
 async def reply_to_payment_support(message: Message, command: CommandObject):
     if message.from_user.id != ADMIN_ID:
-        await message.answer("Команда доступна владельцу ANON.")
+        await message.answer("Команда доступна владельцу Moodly.")
         return
 
     customer_id = payment_support_customer(message)
@@ -580,9 +582,9 @@ async def reply_to_payment_support(message: Message, command: CommandObject):
         return
 
     try:
-        await bot.send_message(customer_id, f"💬 Поддержка ANON\n\n{reply}")
+        await bot.send_message(customer_id, f"💬 Поддержка Moodly\n\n{reply}")
     except TelegramAPIError:
-        logging.exception("Не удалось доставить ответ поддержки ANON")
+        logging.exception("Не удалось доставить ответ поддержки Moodly")
         await message.answer("Ответ не доставлен. Попробуй ещё раз.")
         return
 
@@ -592,7 +594,7 @@ async def reply_to_payment_support(message: Message, command: CommandObject):
 @dp.message(Command("claim_owner_credits"), F.chat.type == "private")
 async def claim_owner_credits(message: Message):
     if message.from_user.id != ADMIN_ID:
-        await message.answer("Команда доступна владельцу ANON.")
+        await message.answer("Команда доступна владельцу Moodly.")
         return
 
     try:
@@ -634,7 +636,7 @@ async def claim_owner_credits(message: Message):
                                 1000 if "postcard" in granted_types else 0,
                             )
     except (TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
-        logging.exception("Сбой при начислении единиц владельцу ANON")
+        logging.exception("Сбой при начислении единиц владельцу Moodly")
         await message.answer(
             "Не удалось подтвердить начисление. Проверь кошелёк. "
             "Если баланс не изменился, в логах есть подробности."
@@ -723,7 +725,7 @@ async def start_handler(
 
 
         await message.answer(
-            "✉️ Ты перешёл по персональной ссылке ANON!\n\n"
+            "✉️ Ты перешёл по персональной ссылке Moodly!\n\n"
             "Нажми кнопку ниже, чтобы написать владельцу ссылки.",
             reply_markup=anonymous_message_menu
         )
@@ -750,14 +752,14 @@ async def start_handler(
 
     if result["is_new"]:
         await message.answer(
-            "👋 Добро пожаловать в ANON!\n\n"
+            "👋 Добро пожаловать в Moodly!\n\n"
             "Твоя регистрация успешно завершена.\n"
             "Теперь ты можешь пользоваться анонимными сообщениями.",
             reply_markup=main_menu
         )
     else:
         await message.answer(
-            "С возвращением в ANON!\n\n"
+            "С возвращением в Moodly!\n\n"
             "Твой профиль найден.",
             reply_markup=main_menu
         )
@@ -811,7 +813,7 @@ async def receive_username(
 
     if not recipient:
         await message.answer(
-            "❌ Пользователь с таким username не найден в ANON."
+            "❌ Пользователь с таким username не найден в Moodly."
         )
         return
 
@@ -848,7 +850,7 @@ async def receive_username(
 @dp.message(F.text == "💌 Отправить открытку")
 async def begin_postcard(message: Message, state: FSMContext):
     if message.chat.type != "private":
-        await message.answer("Открой редактор открыток в личном чате с ANON.")
+        await message.answer("Открой редактор открыток в личном чате с Moodly.")
         return
 
     data = await state.get_data()
@@ -906,7 +908,7 @@ def prepare_postcard_page(image: bytes, page: int) -> BufferedInputFile:
             raise ValueError("Invalid canvas size")
         output = BytesIO()
         card.convert("RGB").save(output, format="JPEG", quality=94)
-    return BufferedInputFile(output.getvalue(), filename=f"anon-postcard-{page}.jpg")
+    return BufferedInputFile(output.getvalue(), filename=f"moodly-postcard-{page}.jpg")
 
 
 async def read_postcard_pages(request: web.Request) -> list[BufferedInputFile]:
@@ -993,7 +995,7 @@ async def postcard_editor(request: web.Request):
 
 async def open_shared_postcard(message: Message, token: str):
     if message.chat.type != "private":
-        await message.answer("Открой ссылку на открытку в личном чате с ANON.")
+        await message.answer("Открой ссылку на открытку в личном чате с Moodly.")
         return
 
     async with db_pool.acquire() as connection:
@@ -1100,9 +1102,9 @@ async def create_postcard_share(callback: CallbackQuery, state: FSMContext):
             user_id=owner_id,
             result=InlineQueryResultArticle(
                 id=token,
-                title="Открытка ANON",
+                title="Открытка Moodly",
                 input_message_content=InputTextMessageContent(
-                    message_text=f"💌 Тебе открытка от ANON!\n{link}",
+                    message_text=f"💌 Тебе открытка от Moodly!\n{link}",
                 ),
             ),
             allow_user_chats=True,
@@ -1129,7 +1131,7 @@ async def postcard_share_page(request: web.Request):
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Поделиться открыткой ANON</title>
+<title>Поделиться открыткой Moodly</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <body style="font:16px system-ui;padding:20px;background:var(--tg-theme-bg-color,#fff);color:var(--tg-theme-text-color,#242424)">
 <h1>Отправить открытку</h1>
@@ -1143,12 +1145,12 @@ const feedback = document.getElementById('feedback');
 app?.ready();
 if (!app?.initData || !prepared || !app.isVersionAtLeast('8.0') || !app.shareMessage) {
   button.disabled = true;
-  feedback.textContent = 'Если выбор чата недоступен, скопируй ссылку из чата с ANON.';
+  feedback.textContent = 'Если выбор чата недоступен, скопируй ссылку из чата с Moodly.';
 } else {
   button.addEventListener('click', () => {
     app.shareMessage(prepared, sent => {
       if (sent) app.close();
-      else feedback.textContent = 'Ссылку также можно скопировать из чата с ANON.';
+      else feedback.textContent = 'Ссылку также можно скопировать из чата с Moodly.';
     });
   });
 }
@@ -1304,7 +1306,7 @@ async def begin_anonymous_message(
 
     if not data.get("recipient_id"):
         await message.answer(
-            "Сначала перейди по персональной ссылке ANON."
+            "Сначала перейди по персональной ссылке Moodly."
         )
         return
 
@@ -1413,7 +1415,7 @@ async def receive_alias_message(
         await state.clear()
         await message.answer(
             "Не удалось получить данные отправки. "
-            "Начни заново по персональной ссылке ANON."
+            "Начни заново по персональной ссылке Moodly."
         )
         return
 
@@ -1532,7 +1534,7 @@ async def confirm_alias_send(
     if is_banned:
         await callback.answer(
             "🚫 Твой аккаунт временно заблокирован "
-            "за нарушение правил ANON.",
+            "за нарушение правил Moodly.",
             show_alert=True
         )
         return
@@ -1958,7 +1960,7 @@ async def receive_anonymous_message(
     if not recipient_id:
         await state.clear()
         await message.answer(
-            "Ссылка потерялась. Перейди по персональной ссылке ANON ещё раз.",
+            "Ссылка потерялась. Перейди по персональной ссылке Moodly ещё раз.",
             reply_markup=main_menu
         )
         return
@@ -2033,7 +2035,7 @@ async def receive_anonymous_message(
         await state.clear()
         await message.answer(
             "🚫 Твой аккаунт временно заблокирован "
-            "за нарушение правил ANON.",
+            "за нарушение правил Moodly.",
             reply_markup=main_menu
         )
         return
@@ -2601,7 +2603,7 @@ async def report_reason_handler(callback: CallbackQuery):
         )
         await bot.send_message(
             ADMIN_ID,
-            f"🚩 НОВАЯ ЖАЛОБА ANON\n\n"
+            f"🚩 НОВАЯ ЖАЛОБА Moodly\n\n"
             f"👤 Кто пожаловался: @{reporter_username}\n"
             f"🆔 ID отправителя жалобы: {reporter_id}\n\n"
             f"⚠️ На кого жалоба: {reported_user_id}\n"
@@ -2993,7 +2995,7 @@ async def receive_dialog_reply(
         await bot.send_message(
             chat_id=recipient_id,
             text=(
-                "💬 Новое сообщение в ANON!\n\n"
+                "💬 Новое сообщение в Moodly!\n\n"
                 f"{message.text}"
             )
         )
@@ -3288,7 +3290,7 @@ async def settings_handler(message: Message):
     ])
 
     await message.answer(
-        "⚙️ Настройки ANON",
+        "⚙️ Настройки Moodly",
         reply_markup=keyboard
     )
 
@@ -3366,7 +3368,7 @@ async def back_to_settings_handler(callback: CallbackQuery):
     ])
 
     await callback.message.answer(
-        "⚙️ Настройки ANON",
+        "⚙️ Настройки Moodly",
         reply_markup=keyboard
     )
 
@@ -3530,12 +3532,12 @@ async def profile_handler(message: Message):
 
     style_designs = {
         "dark": {
-            "header": "🌑 ANON",
+            "header": "🌑 Moodly",
             "separator": "━━━━━━━━━━━━━━",
             "badge": "▪️"
         },
         "premium": {
-            "header": "💎 ANON PREMIUM",
+            "header": "💎 Moodly PREMIUM",
             "separator": "══════════════",
             "badge": "◆"
         },
@@ -3562,7 +3564,7 @@ async def profile_handler(message: Message):
         profile_link = f"https://t.me/{bot_username}?start={profile['ref_code']}"
         share_query = urlencode({
             "url": profile_link,
-            "text": "Напиши мне анонимно в ANON",
+            "text": "Напиши мне анонимно в Moodly",
         })
         share_keyboard = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(
@@ -3760,7 +3762,7 @@ async def on_startup(bot: Bot):
         allowed_updates=dp.resolve_used_update_types(),
     )
 
-    logging.info("ANON webhook установлен")
+    logging.info("Moodly webhook установлен")
 
 
 async def on_shutdown(bot: Bot):
@@ -3893,7 +3895,7 @@ async def main():
     app.cleanup_ctx.append(alias_referral_retry_context)
 
     async def health_check(request):
-        return web.Response(text="ANON is running")
+        return web.Response(text="Moodly is running")
 
     app.router.add_get("/", health_check)
     app.router.add_get("/postcards", postcard_editor)
@@ -3925,7 +3927,7 @@ async def main():
 
     try:
         await site.start()
-        logging.info("ANON запущен на порту %s", port)
+        logging.info("Moodly запущен на порту %s", port)
 
         async def install_webhook():
             try:
