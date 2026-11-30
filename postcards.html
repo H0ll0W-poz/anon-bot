@@ -16,9 +16,12 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 .dock{margin-top:auto;position:sticky;bottom:0;background:var(--tg-theme-bg-color,#f7f2fa);padding:10px 0 max(10px,env(safe-area-inset-bottom))}
 .panel{display:grid;gap:10px;padding:8px 2px;max-height:32dvh;overflow-y:auto}
 .panel[hidden]{display:none}
-.tools{display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;padding:6px 2px;scrollbar-width:thin}
-.tools button{flex:none;padding-inline:14px;white-space:nowrap}
-.tools button[aria-expanded=true]{outline:2px solid currentColor;outline-offset:-5px}
+.tools{display:flex;gap:10px;overflow-x:auto;overscroll-behavior-x:contain;padding:7px 3px;scrollbar-width:thin}
+.tools button{flex:none;min-height:52px;padding:8px 16px;border-radius:15px;white-space:nowrap;font-weight:600}
+.tools button[data-panel]{background:var(--tg-theme-secondary-bg-color,#f1e8fb);color:var(--tg-theme-text-color,#45266a);border:1px solid #9674bf55}
+.tools button[aria-expanded=true],.tools #preview{background:var(--tg-theme-button-color,#6742a4);color:var(--tg-theme-button-text-color,#fff)}
+.tools button[aria-expanded=true]{border-color:transparent}
+.tools button:focus-visible{outline:2px solid var(--tg-theme-text-color,#45266a);outline-offset:-4px}
 </style>
 <main>
 <h1>Открытка</h1>
