@@ -605,11 +605,11 @@ async def claim_owner_credits(message: Message):
                         grants = await connection.fetch(
                             """
                             INSERT INTO owner_wallet_grants (telegram_id, item_type, amount)
-                            SELECT $1, grant.item_type, 1000
+                            SELECT $1, credit.item_type, 1000
                             FROM (VALUES ('alias_message', $2::text), ('postcard', $3::text))
-                                AS grant(item_type, legacy_id)
+                                AS credit(item_type, legacy_id)
                             WHERE NOT EXISTS (
-                                SELECT 1 FROM wallet_transactions WHERE payment_id = grant.legacy_id
+                                SELECT 1 FROM wallet_transactions WHERE payment_id = credit.legacy_id
                             )
                             ON CONFLICT (telegram_id, item_type) DO NOTHING
                             RETURNING item_type
