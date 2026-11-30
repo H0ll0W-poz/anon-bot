@@ -757,13 +757,18 @@ async def start_handler(
 
     if result["is_new"]:
         link = f"https://t.me/{bot_username}?start={result['ref_code']}" if bot_username else None
-        link_hint = f"🔗 Твоя анонимная ссылка:\n{link}" if link else "Твоя анонимная ссылка есть в профиле."
         await message.answer(
-            f"👋 Добро пожаловать в Moodly!\n\n"
-            f"{link_hint}\n"
-            "Поделись ссылкой, чтобы получать анонимные сообщения.\n\n"
-            "Чтобы создать открытку, выбери «💌 Отправить открытку» или «↗️ Открытка в личку».",
+            "💜 Добро пожаловать в Moodly!\n\n"
+            "Твоё пространство для анонимного общения, искренних эмоций и тайных признаний.\n\n"
+            "💬 Анонимные сообщения\n"
+            "🎭 Общение под псевдонимом\n"
+            "💌 Уникальные открытки\n"
+            "🎁 Награды за приглашение друзей\n\n"
+            "Скажи то, на что раньше не решался.",
             reply_markup=main_menu,
+        )
+        await message.answer(
+            link_hint,
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
     else:
