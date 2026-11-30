@@ -2078,6 +2078,7 @@ async def main():
 
     app.router.add_get("/", health_check)
     app.router.add_get("/postcards", postcard_editor)
+    app.router.add_static("/postcards/templates", Path(__file__).with_name("postcard-templates"))
     app.router.add_get("/postcards/share", postcard_share_page)
     app.router.add_get("/postcards/view", shared_postcard_viewer)
     app.router.add_get("/postcards/content", shared_postcard_content)

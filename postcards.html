@@ -44,7 +44,7 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <section id="toolPaper" class="panel" hidden>
 <label>Подложка просмотра<input id="surface" type="color" value="#efc9e1"></label>
 <label>Цвет страницы<input id="background" type="color" value="#ffe5ae"></label>
-<label>Шаблон<select id="template"><option value="sun">Солнечный привет</option><option value="heart">Тёплые слова</option><option value="stars">Звёздное небо</option><option value="blank">Чистый фон</option></select></label>
+<label>Шаблон<select id="template"><option value="sun">Солнечный привет</option><option value="heart">Тёплые слова</option><option value="stars">Звёздное небо</option><option value="blank">Чистый фон</option><optgroup label="Коллекция Moodly"><option value="cats">Котики и сердечки</option><option value="love_letter">Письмо среди цветов</option><option value="botanical">Ботаническая рамка</option><option value="winter">Зимний фонарь</option><option value="blue_flowers">Голубые цветы</option><option value="spring">Цветы и ленты</option><option value="cats_vector">Котики · иллюстрация</option><option value="love_letter_vector">Письмо · иллюстрация</option><option value="botanical_vector">Ботаника · иллюстрация</option></optgroup></select></label>
 </section>
 <section id="toolImage" class="panel" hidden>
 <label>Своя картинка<input id="image" type="file" accept="image/*"></label>
@@ -96,6 +96,32 @@ const presets = {
   stars: ['#252857', '#fed782', '✦'],
   blank: ['#ffffff', '#67568c', ''],
 };
+const templateImageFiles = {
+  cats: 'cats.webp', love_letter: 'love_letter.webp', botanical: 'botanical.webp',
+  winter: 'winter.webp', blue_flowers: 'blue_flowers.webp', spring: 'spring.webp',
+  cats_vector: 'cats.svg', love_letter_vector: 'love_letter.svg', botanical_vector: 'botanical.svg',
+};
+for (const key of Object.keys(templateImageFiles)) presets[key] = ['#fff9f3', '#b88c9b', ''];
+
+const templateImages = new Map();
+function loadTemplateImage(key) {
+  if (!templateImageFiles[key]) return Promise.resolve();
+  if (!templateImages.has(key)) {
+    const image = new Image();
+    const entry = {image};
+    entry.ready = new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => {
+        templateImages.delete(key);
+        reject(new Error('Шаблон не загрузился. Попробуй ещё раз.'));
+      };
+    });
+    templateImages.set(key, entry);
+    image.src = '/postcards/templates/' + templateImageFiles[key];
+  }
+  return templateImages.get(key).ready;
+}
+
 const MAX_PAGES = 6;
 const MAX_BLOCKS = 12;
 const newBlock = (ink = '#342447', y = 430) => ({
@@ -328,6 +354,13 @@ function draw(ctx, surface, showSelection = false) {
   const [, accent, symbol] = presets[surface.template];
   ctx.fillStyle = surface.background;
   ctx.fillRect(0, 0, 900, 600);
+  const backgroundImage = templateImages.get(surface.template)?.image;
+  if (backgroundImage?.naturalWidth) {
+    const scale = Math.min(900 / backgroundImage.naturalWidth, 600 / backgroundImage.naturalHeight);
+    const width = backgroundImage.naturalWidth * scale;
+    const height = backgroundImage.naturalHeight * scale;
+    ctx.drawImage(backgroundImage, (900 - width) / 2, (600 - height) / 2, width, height);
+  }
   ctx.strokeStyle = accent;
   ctx.lineWidth = 3;
   ctx.strokeRect(25, 25, 850, 550);
@@ -370,6 +403,15 @@ function draw(ctx, surface, showSelection = false) {
 function refresh() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveDraft, 350);
+  const selected = page();
+  const key = selected.template;
+  if (templateImageFiles[key] && !templateImages.has(key)) {
+    loadTemplateImage(key).then(() => {
+      if (page() === selected && page().template === key && !uploading) refresh();
+    }).catch(error => {
+      if (page() === selected && page().template === key && !uploading) status.textContent = error.message;
+    });
+  }
   const fits = draw(canvasContext, page(), true);
   preview.disabled = uploading || !fits;
   status.textContent = fits ? '' : 'Текст выходит за края страницы. Передвинь его или уменьши.';
@@ -682,8 +724,11 @@ preview.addEventListener('click', async () => {
     exportCanvas.width = 900;
     exportCanvas.height = 600;
     const exportContext = exportCanvas.getContext('2d');
+    const snapshot = pages.map(surface => ({...surface, blocks: surface.blocks.map(block => ({...block}))}));
+    const surfaceColor = surface.value;
+    await Promise.all(snapshot.map(page => loadTemplateImage(page.template)));
     const body = new FormData();
-    const blobs = pages.map((surface, index) => {
+    const blobs = snapshot.map((surface, index) => {
       if (!draw(exportContext, surface)) {
         throw new Error(`На странице ${index + 1} текст выходит за края.`);
       }
@@ -693,7 +738,7 @@ preview.addEventListener('click', async () => {
       if (!blob) throw new Error(`Не удалось подготовить страницу ${index + 1}.`);
       body.append('page', blob, `page-${index + 1}.jpg`);
     }
-    const response = await fetch('/postcards?' + new URLSearchParams({draft, surface: surface.value}), {
+    const response = await fetch('/postcards?' + new URLSearchParams({draft, surface: surfaceColor}), {
       method: 'POST', headers: {'X-Telegram-Init-Data': app.initData}, body,
     });
     if (!response.ok) throw new Error(await response.text());
