@@ -68,7 +68,8 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 </div>
 <label>Текстовый блок<select id="textBlock"></select></label>
 <label>Текст<textarea id="caption" maxlength="1000" rows="3" placeholder="Напиши пожелание"></textarea></label>
-<div class="grid"><label>Размер<input id="size" type="range" min="12" max="128" value="42"></label><label>Стиль<select id="style"><option value="normal">Обычный</option><option value="bold">Жирный</option><option value="italic">Курсив</option><option value="serif">С засечками</option></select></label></div>
+<div class="grid"><label>Размер<input id="size" type="range" min="12" max="128" value="42"></label><label>Стиль<select id="style"><option value="normal">Обычный</option><option value="bold">Жирный</option><option value="italic">Курсив</option></select></label></div>
+<label>Шрифт<select id="font"><option value="system">Системный</option><option value="georgia">Georgia</option><option value="times">Times New Roman</option><option value="verdana">Verdana</option><option value="trebuchet">Trebuchet MS</option><option value="courier">Courier New</option></select></label>
 <label>Выравнивание текста<select id="alignment"><option value="left">Слева</option><option value="center" selected>По центру</option><option value="right">Справа</option></select></label>
 </section>
 <div id="status" role="status"></div>
@@ -89,7 +90,7 @@ app?.expand();
 const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
 const {
   card, template, image, imageControls, zoom, offsetX, offsetY, remove,
-  background, ink, caption, size, style, alignment, preview, status,
+  background, ink, caption, size, style, font, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
   duplicatePage, restorePage, restoreText, stage, surface,
 } = elements;
@@ -124,8 +125,16 @@ function loadTemplateImage(key) {
 
 const MAX_PAGES = 6;
 const MAX_BLOCKS = 12;
+const fontFamilies = {
+  system: 'system-ui',
+  georgia: 'Georgia, "Noto Serif", serif',
+  times: '"Times New Roman", "Liberation Serif", serif',
+  verdana: 'Verdana, "DejaVu Sans", sans-serif',
+  trebuchet: '"Trebuchet MS", "Noto Sans", sans-serif',
+  courier: '"Courier New", "Liberation Mono", monospace',
+};
 const newBlock = (ink = '#342447', y = 430) => ({
-  caption: '', ink, size: 42, style: 'normal', alignment: 'center', x: 450, y,
+  caption: '', ink, size: 42, style: 'normal', font: 'system', alignment: 'center', x: 450, y,
 });
 const newPage = (preset = 'blank') => ({
   template: preset, background: presets[preset], zoom: 100, offsetX: 0, offsetY: 0,
@@ -203,6 +212,13 @@ async function restoreDraft() {
     const bitmaps = new Map();
     for (const surface of saved.pages) {
       if (!Object.hasOwn(presets, surface.template)) surface.template = "blank";
+      for (const layer of surface.blocks) {
+        if (layer.style === 'serif') {
+          layer.font = 'georgia';
+          layer.style = 'normal';
+        }
+        if (!Object.hasOwn(fontFamilies, layer.font)) layer.font = 'system';
+      }
       const file = surface.artworkFile;
       if (!file) continue;
       if (!bitmaps.has(file)) {
@@ -267,7 +283,7 @@ function wrapText(ctx, text, maxWidth) {
 
 function textLayout(ctx, layer) {
   const fontStyle = ['bold', 'italic'].includes(layer.style) ? layer.style : 'normal';
-  const fontFamily = layer.style === 'serif' ? 'serif' : 'system-ui';
+  const fontFamily = fontFamilies[layer.font] ?? fontFamilies.system;
   ctx.font = `${fontStyle} ${layer.size}px ${fontFamily}`;
   const lines = wrapText(ctx, layer.caption.trim(), 820);
   const width = Math.max(32, ...lines.map(line => ctx.measureText(line).width));
@@ -436,7 +452,7 @@ function syncText() {
     return new Option(label || `Текст ${index + 1}`, index);
   }));
   if (current) textBlock.value = page().selected;
-  for (const control of [caption, ink, size, style, alignment]) {
+  for (const control of [caption, ink, size, style, font, alignment]) {
     control.disabled = !current;
     control.value = current?.[control.id] ?? control.defaultValue ?? '';
   }
@@ -545,7 +561,7 @@ for (const control of [background, zoom, offsetX, offsetY]) {
     refresh();
   });
 }
-for (const control of [caption, ink, size, style, alignment]) {
+for (const control of [caption, ink, size, style, font, alignment]) {
   control.addEventListener('input', () => {
     if (!block()) return;
     block()[control.id] = control === size ? Number(control.value) : control.value;
