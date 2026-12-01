@@ -28,6 +28,10 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 .sticker-grid button{display:grid;place-items:center;min-width:0;aspect-ratio:1.35;padding:6px;font-size:23px;background:var(--tg-theme-secondary-bg-color,#eee4f7);color:var(--tg-theme-text-color,#261a30)}
 .sticker-grid img{width:37px;height:37px;object-fit:contain}
 #packName{width:100%;padding:8px}
+[data-transform][hidden]{display:none}
+[data-transform] button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:-4px}
+#cropControls{margin:8px 0}
+#cropControls summary{cursor:pointer;padding:8px 0}
 </style>
 <main>
 <h1>Открытка</h1>
@@ -57,6 +61,22 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <section id="toolImage" class="panel" hidden>
 <label>Своя картинка<input id="image" type="file" accept="image/*"></label>
 <section id="imageControls" hidden>
+<div class="grid" data-transform="photo">
+<label>Прозрачность<input type="range" min="0" max="100" value="100" data-property="opacity"></label>
+<label>Поворот<input type="range" min="0" max="360" value="0" data-property="rotation"></label>
+<button type="button" aria-pressed="false" data-property="flipX">Отразить по горизонтали</button>
+<button type="button" aria-pressed="false" data-property="flipY">Отразить по вертикали</button>
+</div>
+<details id="cropControls">
+<summary>Обрезка фото</summary>
+<div class="grid">
+<label>Слева<input type="range" min="0" max="90" value="0" data-crop="left"></label>
+<label>Справа<input type="range" min="0" max="90" value="0" data-crop="right"></label>
+<label>Сверху<input type="range" min="0" max="90" value="0" data-crop="top"></label>
+<label>Снизу<input type="range" min="0" max="90" value="0" data-crop="bottom"></label>
+</div>
+<button id="resetCrop" type="button">Сбросить обрезку</button>
+</details>
 <label>Форма фото<select id="photoShape"><option value="original">Оригинал</option><option value="circle">Круг</option><option value="heart">Сердце</option><option value="star">Звезда</option><option value="diamond">Ромб</option><option value="flower">Цветок</option></select></label>
 <div class="grid">
 <label>Масштаб картинки<input id="zoom" type="range" min="25" max="400" value="100"></label>
@@ -86,6 +106,12 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <div id="packStatus" role="status"></div>
 <div id="packStickers" class="sticker-grid" aria-label="Стикеры из Telegram"></div>
 <button id="moreStickers" type="button" hidden>Показать ещё</button>
+<div class="grid" data-transform="sticker" hidden>
+<label>Прозрачность<input type="range" min="0" max="100" value="100" data-property="opacity"></label>
+<label>Поворот<input type="range" min="0" max="360" value="0" data-property="rotation"></label>
+<button type="button" aria-pressed="false" data-property="flipX">Отразить по горизонтали</button>
+<button type="button" aria-pressed="false" data-property="flipY">Отразить по вертикали</button>
+</div>
 <button id="removeSticker" type="button" hidden>Удалить выбранный стикер</button>
 </section>
 <div id="status" role="status"></div>
@@ -176,8 +202,11 @@ const newBlock = (ink = '#342447', y = 430) => ({
   caption: '', ink, size: 42, style: 'normal', font: 'system', alignment: 'center', x: 450, y,
 });
 const photoShapes = ['original', 'circle', 'heart', 'star', 'diamond', 'flower'];
+const defaultTransform = () => ({rotation: 0, opacity: 100, flipX: false, flipY: false});
+const defaultCrop = () => ({left: 0, right: 0, top: 0, bottom: 0});
 const newPage = (preset = 'blank') => ({
   template: preset, background: presets[preset], zoom: 100, offsetX: 0, offsetY: 0, photoShape: 'original',
+  photoTransform: defaultTransform(), crop: defaultCrop(),
   blocks: [newBlock()], selected: 0, selectedImage: false, stickers: [], selectedSticker: -1,
 });
 const pages = [newPage()];
@@ -265,8 +294,11 @@ async function restoreDraft() {
         if (!Object.hasOwn(fontFamilies, layer.font)) layer.font = 'system';
       }
       if (!photoShapes.includes(surface.photoShape)) surface.photoShape = 'original';
+      surface.photoTransform ??= defaultTransform();
+      surface.crop ??= defaultCrop();
       surface.stickers = (surface.stickers ?? []).slice(0, 20);
       for (const sticker of surface.stickers) {
+        sticker.transform ??= defaultTransform();
         if (sticker.file) sticker.bitmap = await createImageBitmap(sticker.file).catch(() => undefined);
       }
       surface.stickers = surface.stickers.filter(sticker => sticker.emoji || sticker.bitmap);
@@ -344,8 +376,15 @@ function textLayout(ctx, layer) {
   return {lines, width, height, lineHeight, left: layer.x - width / 2, top: layer.y - height / 2};
 }
 
+function photoSource(surface) {
+  const {width, height} = surface.artwork;
+  const {left, right, top, bottom} = surface.crop;
+  return {x: width * left / 100, y: height * top / 100,
+    width: width * (100 - left - right) / 100, height: height * (100 - top - bottom) / 100};
+}
+
 function artworkLayout(surface) {
-  const art = surface.artwork;
+  const art = photoSource(surface);
   const hasText = surface.blocks.some(layer => layer.caption.trim());
   const artHeight = hasText ? 250 : 500;
   const scale = Math.min(760 / art.width, artHeight / art.height) * surface.zoom / 100;
@@ -384,13 +423,32 @@ function photoOutline(ctx, shape) {
   ctx.closePath();
 }
 
+const visualTarget = target => target === 'image' || isSticker(target);
+const transformOf = target => target === 'image' ? page().photoTransform : target.transform;
+const radians = degrees => degrees * Math.PI / 180;
+
+function applyVisualTransform(ctx, transform, x, y) {
+  ctx.translate(x, y);
+  ctx.rotate(radians(transform.rotation));
+  ctx.scale(transform.flipX ? -1 : 1, transform.flipY ? -1 : 1);
+  ctx.globalAlpha *= transform.opacity / 100;
+}
+
+function rotatedBounds(x, y, width, height, rotation) {
+  const sine = Math.abs(Math.sin(radians(rotation)));
+  const cosine = Math.abs(Math.cos(radians(rotation)));
+  const w = width * cosine + height * sine;
+  const h = width * sine + height * cosine;
+  return {left: x - w / 2, top: y - h / 2, width: w, height: h};
+}
+
 function targetBounds(target) {
-  if (isSticker(target)) return {
-    left: target.x - target.size / 2, top: target.y - target.size / 2,
-    width: target.size, height: target.size,
-  };
+  if (isSticker(target)) return rotatedBounds(target.x, target.y, target.size, target.size, target.transform.rotation);
   if (target !== 'image') return textLayout(canvasContext, target);
-  const {left, top, width, height, clipBottom} = artworkLayout(page());
+  const layout = artworkLayout(page());
+  const {left, top, width, height} = rotatedBounds(layout.left + layout.width / 2,
+    layout.top + layout.height / 2, layout.width, layout.height, page().photoTransform.rotation);
+  const {clipBottom} = layout;
   const x = Math.max(left, 32);
   const y = Math.max(top, 32);
   return {
@@ -399,17 +457,20 @@ function targetBounds(target) {
   };
 }
 
-function selectionHandles(bounds) {
+function selectionHandles(bounds, canRotate) {
   const radius = clamp(16 * 900 / Math.max(1, card.getBoundingClientRect().width), 24, 55);
   const x = clamp(bounds.left + bounds.width, radius + 4, 896 - radius);
   const center = clamp(bounds.top + bounds.height / 2, radius * 2 + 8, 592 - radius * 2);
   const top = clamp(Math.min(bounds.top, center - radius - 4), radius + 4, center - radius - 4);
   const bottom = clamp(Math.max(bounds.top + bounds.height, center + radius + 4),
     center + radius + 4, 596 - radius);
-  return {radius, move: {x, y: top}, scale: {x, y: bottom}};
+  const left = clamp(bounds.left - radius * .5, radius + 4, 896 - radius);
+  const rotate = canRotate ? {x: Math.max(radius + 4, Math.min(left, x - radius * 2 - 4)), y: bottom} : null;
+  const scaleX = rotate && x - rotate.x < radius * 2 + 4 ? rotate.x + radius * 2 + 4 : x;
+  return {radius, move: {x, y: top}, scale: {x: scaleX, y: bottom}, rotate};
 }
 
-function drawHandle(ctx, position, radius, diagonal) {
+function drawHandle(ctx, position, radius, mode) {
   ctx.save();
   ctx.translate(position.x, position.y);
   ctx.fillStyle = '#44378b';
@@ -420,7 +481,19 @@ function drawHandle(ctx, position, radius, diagonal) {
   ctx.fill();
   ctx.stroke();
 
-  const directions = diagonal ? [-Math.PI / 4, 3 * Math.PI / 4]
+  if (mode === 'rotate') {
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * .46, -Math.PI * .1, Math.PI * 1.55);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-radius * .16, -radius * .64);
+    ctx.lineTo(radius * .08, -radius * .46);
+    ctx.lineTo(-radius * .15, -radius * .25);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+  const directions = mode === 'scale' ? [-Math.PI / 4, 3 * Math.PI / 4]
     : [0, Math.PI / 2, Math.PI, 3 * Math.PI / 2];
   for (const angle of directions) {
     ctx.save();
@@ -440,15 +513,16 @@ function drawHandle(ctx, position, radius, diagonal) {
 function drawSelection(ctx, target) {
   const bounds = targetBounds(target);
   const {left, top, width, height} = bounds;
-  const handles = selectionHandles(bounds);
+  const handles = selectionHandles(bounds, visualTarget(target));
   ctx.save();
   ctx.strokeStyle = '#6955ca';
   ctx.lineWidth = 3;
   ctx.setLineDash([8, 6]);
   ctx.strokeRect(left, top, width, height);
   ctx.restore();
-  drawHandle(ctx, handles.move, handles.radius, false);
-  drawHandle(ctx, handles.scale, handles.radius, true);
+  drawHandle(ctx, handles.move, handles.radius, 'move');
+  drawHandle(ctx, handles.scale, handles.radius, 'scale');
+  if (handles.rotate) drawHandle(ctx, handles.rotate, handles.radius, 'rotate');
 }
 
 function drawCatsTemplate(ctx, image) {
@@ -488,15 +562,18 @@ function draw(ctx, surface, showSelection = false) {
     ctx.rect(32, 32, 836, clipBottom - 32);
     ctx.clip();
     const art = surface.artwork;
+    const source = photoSource(surface);
+    applyVisualTransform(ctx, surface.photoTransform, left + width / 2, top + height / 2);
     if (surface.photoShape === 'original') {
-      ctx.drawImage(art, left, top, width, height);
+      ctx.drawImage(art, source.x, source.y, source.width, source.height, -width / 2, -height / 2, width, height);
     } else {
-      ctx.translate(left, top);
+      ctx.translate(-width / 2, -height / 2);
       ctx.scale(width, height);
       photoOutline(ctx, surface.photoShape);
       ctx.clip();
-      const side = Math.min(art.width, art.height);
-      ctx.drawImage(art, (art.width - side) / 2, (art.height - side) / 2, side, side, 0, 0, 1, 1);
+      const side = Math.min(source.width, source.height);
+      ctx.drawImage(art, source.x + (source.width - side) / 2, source.y + (source.height - side) / 2,
+        side, side, 0, 0, 1, 1);
     }
     ctx.restore();
   }
@@ -515,16 +592,17 @@ function draw(ctx, surface, showSelection = false) {
   });
   for (const sticker of surface.stickers) {
     ctx.save();
+    applyVisualTransform(ctx, sticker.transform, sticker.x, sticker.y);
     if (sticker.bitmap) {
-      const {bitmap, size, x, y} = sticker;
+      const {bitmap, size} = sticker;
       const scale = size / Math.max(bitmap.width, bitmap.height);
       const width = bitmap.width * scale;
       const height = bitmap.height * scale;
-      ctx.drawImage(bitmap, x - width / 2, y - height / 2, width, height);
+      ctx.drawImage(bitmap, -width / 2, -height / 2, width, height);
     } else {
       ctx.font = `${sticker.size}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillText(sticker.emoji, sticker.x, sticker.y);
+      ctx.fillText(sticker.emoji, 0, 0);
     }
     ctx.restore();
   }
@@ -535,7 +613,72 @@ function draw(ctx, surface, showSelection = false) {
   return fits;
 }
 
+const transformPanels = [...document.querySelectorAll('[data-transform]')];
+const cropInputs = [...document.querySelectorAll('[data-crop]')];
+const oppositeCropEdge = {left: 'right', right: 'left', top: 'bottom', bottom: 'top'};
+
+function panelTarget(panel) {
+  return panel.dataset.transform === 'photo' ? (page().artwork ? 'image' : null)
+    : page().stickers[page().selectedSticker];
+}
+
+for (const panel of transformPanels) {
+  for (const control of panel.querySelectorAll('[data-property]')) {
+    const button = control.tagName === 'BUTTON';
+    control.addEventListener(button ? 'click' : 'input', () => {
+      const target = panelTarget(panel);
+      if (!target || uploading) return;
+      const transform = transformOf(target);
+      const key = control.dataset.property;
+      transform[key] = button ? !transform[key] : Number(control.value);
+      if (target === 'image') {
+        page().selectedSticker = -1;
+        page().selectedImage = true;
+      }
+      refresh();
+    });
+  }
+}
+for (const control of cropInputs) {
+  control.addEventListener('input', () => {
+    if (!page().artwork || uploading) return;
+    const edge = control.dataset.crop;
+    const crop = page().crop;
+    crop[edge] = clamp(Number(control.value), 0, 90 - crop[oppositeCropEdge[edge]]);
+    page().selectedSticker = -1;
+    page().selectedImage = true;
+    refresh();
+  });
+}
+document.getElementById('resetCrop').addEventListener('click', () => {
+  if (!page().artwork || uploading) return;
+  page().crop = defaultCrop();
+  page().selectedSticker = -1;
+  page().selectedImage = true;
+  refresh();
+});
+
+function syncVisualControls() {
+  for (const panel of transformPanels) {
+    const target = panelTarget(panel);
+    panel.hidden = !target;
+    if (!target) continue;
+    const transform = transformOf(target);
+    for (const control of panel.querySelectorAll('[data-property]')) {
+      const value = transform[control.dataset.property];
+      if (control.tagName === 'BUTTON') control.setAttribute('aria-pressed', String(value));
+      else control.value = value;
+    }
+  }
+  for (const control of cropInputs) {
+    const edge = control.dataset.crop;
+    control.max = 90 - page().crop[oppositeCropEdge[edge]];
+    control.value = page().crop[edge];
+  }
+}
+
 function refresh() {
+  syncVisualControls();
   removeSticker.hidden = !isSticker(selectedTarget(page()));
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveDraft, 350);
@@ -603,7 +746,8 @@ duplicatePage.addEventListener('click', () => {
   if (uploading || pages.length >= MAX_PAGES) return;
   const source = page();
   const copy = {...source, blocks: source.blocks.map(layer => ({...layer})),
-    stickers: source.stickers.map(sticker => ({...sticker})), deletedText: undefined};
+    photoTransform: {...source.photoTransform}, crop: {...source.crop},
+    stickers: source.stickers.map(sticker => ({...sticker, transform: {...sticker.transform}})), deletedText: undefined};
   pages.splice(pageIndex + 1, 0, copy);
   goTo(pageIndex + 1);
 });
@@ -716,6 +860,8 @@ image.addEventListener('change', async () => {
     const previousArtwork = page().artwork;
     page().artwork = bitmap;
     page().artworkFile = file;
+    page().photoTransform = defaultTransform();
+    page().crop = defaultCrop();
     photoShape.value = page().photoShape = 'original';
     releaseUnusedArtwork(previousArtwork);
     page().selectedSticker = -1;
@@ -768,7 +914,7 @@ function addSticker(sticker, current = page()) {
     return;
   }
   const offset = (current.stickers.length % 6) * 15;
-  current.stickers.push({kind: 'sticker', size: 112, x: 450 + offset, y: 300 + offset, ...sticker});
+  current.stickers.push({kind: 'sticker', transform: defaultTransform(), size: 112, x: 450 + offset, y: 300 + offset, ...sticker});
   current.selectedSticker = current.stickers.length - 1;
   current.selectedImage = false;
   refresh();
@@ -888,6 +1034,11 @@ function resetGestureOrigin() {
   } else if (target) {
     gesture.base = {x: target.x, y: target.y, size: target.size};
   }
+  if (gesture.mode === 'rotate') {
+    const {left, top, width, height} = target === 'image' ? artworkLayout(page()) : targetBounds(target);
+    gesture.center = {x: left + width / 2, y: top + height / 2};
+    gesture.angle = transformOf(target).rotation;
+  }
   if (target) {
     const {width, height} = targetBounds(target);
     gesture.diagonal = Math.max(60, (width + height) / 2);
@@ -899,7 +1050,7 @@ function contains(bounds, position, padding = 0) {
     && position.y >= top - padding && position.y <= top + height + padding;
 }
 card.addEventListener('pointerdown', event => {
-  if (uploading || pointers.size >= 2) return;
+  if (uploading || pointers.size >= 2 || gesture?.mode === 'rotate') return;
   const position = point(event);
   pointers.set(event.pointerId, position);
   card.setPointerCapture(event.pointerId);
@@ -908,10 +1059,10 @@ card.addEventListener('pointerdown', event => {
     let target;
     let mode;
     if ((selected === 'image' && page().artwork) || isSticker(selected) || selected?.caption?.trim()) {
-      const handles = selectionHandles(targetBounds(selected));
-      for (const name of ['move', 'scale']) {
+      const handles = selectionHandles(targetBounds(selected), visualTarget(selected));
+      for (const name of ['move', 'scale', 'rotate']) {
         const handle = handles[name];
-        if (Math.hypot(position.x - handle.x, position.y - handle.y) <= handles.radius) {
+        if (handle && Math.hypot(position.x - handle.x, position.y - handle.y) <= handles.radius) {
           target = selected;
           mode = name;
           break;
@@ -946,6 +1097,14 @@ card.addEventListener('pointermove', event => {
   const {target, mode, origin, base, artHeight, diagonal} = gesture;
   if (!target) return;
   const current = touchGeometry();
+  if (mode === 'rotate') {
+    const {center, angle} = gesture;
+    const start = Math.atan2(origin.y - center.y, origin.x - center.x);
+    const end = Math.atan2(current.y - center.y, current.x - center.x);
+    transformOf(target).rotation = (Math.round(angle + (end - start) * 180 / Math.PI) % 360 + 360) % 360;
+    refresh();
+    return;
+  }
   const dx = current.x - origin.x;
   const dy = current.y - origin.y;
   let factor = 1;
@@ -1005,7 +1164,8 @@ preview.addEventListener('click', async () => {
     exportCanvas.height = 600;
     const exportContext = exportCanvas.getContext('2d');
     const snapshot = pages.map(surface => ({...surface, blocks: surface.blocks.map(block => ({...block})),
-      stickers: surface.stickers.map(sticker => ({...sticker}))}));
+      photoTransform: {...surface.photoTransform}, crop: {...surface.crop},
+      stickers: surface.stickers.map(sticker => ({...sticker, transform: {...sticker.transform}}))}));
     const surfaceColor = surface.value;
     const selectedFonts = new Set(snapshot.flatMap(page =>
       page.blocks.filter(layer => layer.caption.trim()).map(layer => layer.font)));
