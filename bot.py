@@ -756,6 +756,68 @@ async def submit_postcard(request: web.Request):
     return web.Response(status=204)
 
 
+def sticker_file_signature(user_id: int, file_id: str) -> str:
+    payload = f"postcard-sticker:{user_id}:{file_id}".encode()
+    return hmac.digest(TOKEN.encode(), payload, "sha256").hex()
+
+
+async def postcard_sticker_pack(request: web.Request):
+    try:
+        user_id = postcard_app_user(request.headers.get("X-Telegram-Init-Data", ""))
+    except (ValueError, TypeError, KeyError):
+        raise web.HTTPUnauthorized(text="Открой редактор заново из Telegram.")
+
+    name = request.query.get("name", "")
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name):
+        raise web.HTTPBadRequest(text="Укажи название или ссылку на набор Telegram.")
+    try:
+        pack = await bot.get_sticker_set(name=name)
+    except TelegramBadRequest:
+        raise web.HTTPNotFound(text="Набор стикеров не найден.")
+    except TelegramAPIError:
+        raise web.HTTPBadGateway(text="Telegram не ответил. Попробуй ещё раз.")
+
+    stickers = []
+    for sticker in pack.stickers:
+        photo = sticker.thumbnail if sticker.is_animated or sticker.is_video else sticker
+        if photo is None or (photo.file_size or 0) > 1024 * 1024:
+            continue
+        stickers.append({
+            "emoji": sticker.emoji or "Стикер",
+            "file": photo.file_id,
+            "signature": sticker_file_signature(user_id, photo.file_id),
+        })
+    return web.json_response({"title": pack.title, "stickers": stickers},
+                             headers={"Cache-Control": "private, no-store"})
+
+
+async def postcard_sticker_image(request: web.Request):
+    try:
+        user_id = postcard_app_user(request.headers.get("X-Telegram-Init-Data", ""))
+    except (ValueError, TypeError, KeyError):
+        raise web.HTTPUnauthorized(text="Открой редактор заново из Telegram.")
+
+    file_id = request.query.get("file", "")
+    signature = request.query.get("signature", "")
+    if (not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", file_id)
+            or not re.fullmatch(r"[a-f0-9]{64}", signature)
+            or not hmac.compare_digest(sticker_file_signature(user_id, file_id), signature)):
+        raise web.HTTPNotFound(text="Стикер недоступен.")
+    try:
+        image = await bot.download(file_id, timeout=12)
+        if image is None or image.getbuffer().nbytes > 1024 * 1024:
+            raise OSError("Invalid sticker file")
+        with Image.open(image) as sticker:
+            if sticker.format not in {"WEBP", "PNG", "JPEG"} or max(sticker.size) > 1024:
+                raise OSError("Invalid sticker image")
+            result = BytesIO()
+            sticker.convert("RGBA").save(result, format="PNG")
+    except (TelegramAPIError, asyncio.TimeoutError, OSError, Image.DecompressionBombError):
+        raise web.HTTPBadGateway(text="Не удалось загрузить стикер.")
+    return web.Response(body=result.getvalue(), content_type="image/png",
+                        headers={"Cache-Control": "private, no-store"})
+
+
 async def postcard_editor(request: web.Request):
     return web.FileResponse(Path(__file__).with_name("postcards.html"))
 
@@ -2077,6 +2139,8 @@ async def main():
         return web.Response(text="Moodly is running")
 
     app.router.add_get("/", health_check)
+    app.router.add_get("/postcards/stickers", postcard_sticker_pack)
+    app.router.add_get("/postcards/stickers/image", postcard_sticker_image)
     app.router.add_get("/postcards", postcard_editor)
     app.router.add_static("/postcards/templates", Path(__file__).with_name("postcard-templates"))
     app.router.add_get("/postcards/share", postcard_share_page)
