@@ -24,6 +24,10 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 .tools button[aria-expanded=true],.tools #preview{background:var(--tg-theme-button-color,#6742a4);color:var(--tg-theme-button-text-color,#fff)}
 .tools button[aria-expanded=true]{border-color:transparent}
 .tools button:focus-visible{outline:2px solid var(--tg-theme-text-color,#45266a);outline-offset:-4px}
+.sticker-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.sticker-grid button{display:grid;place-items:center;min-width:0;aspect-ratio:1.35;padding:6px;font-size:23px;background:var(--tg-theme-secondary-bg-color,#eee4f7);color:var(--tg-theme-text-color,#261a30)}
+.sticker-grid img{width:37px;height:37px;object-fit:contain}
+#packName{width:100%;padding:8px}
 </style>
 <main>
 <h1>Открытка</h1>
@@ -75,11 +79,21 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <label>Шрифт<select id="font"><optgroup label="Декоративные · кириллица"><option value="ruslan">Ruslan Display</option><option value="caveat">Caveat</option><option value="amatic">Amatic SC</option><option value="kurale">Kurale</option></optgroup><optgroup label="Системные"><option value="system" selected>Системный</option><option value="georgia">Georgia</option><option value="times">Times New Roman</option><option value="verdana">Verdana</option><option value="trebuchet">Trebuchet MS</option><option value="courier">Courier New</option></optgroup></select></label>
 <label>Выравнивание текста<select id="alignment"><option value="left">Слева</option><option value="center" selected>По центру</option><option value="right">Справа</option></select></label>
 </section>
+<section id="toolStickers" class="panel" hidden>
+<div id="builtinStickers" class="sticker-grid" aria-label="Встроенные стикеры"></div>
+<label>Ссылка или название набора Telegram<input id="packName" type="text" placeholder="https://t.me/addstickers/…" maxlength="160" autocomplete="off"></label>
+<button id="importPack" type="button">Загрузить набор</button>
+<div id="packStatus" role="status"></div>
+<div id="packStickers" class="sticker-grid" aria-label="Стикеры из Telegram"></div>
+<button id="moreStickers" type="button" hidden>Показать ещё</button>
+<button id="removeSticker" type="button" hidden>Удалить выбранный стикер</button>
+</section>
 <div id="status" role="status"></div>
 <div class="tools" aria-label="Инструменты редактора">
 <button type="button" data-panel="toolSurface" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="7" width="14" height="13" rx="2"/><path d="M7 7V5a1 1 0 0 1 1-1h11a2 2 0 0 1 2 2v10a1 1 0 0 1-1 1h-3"/></svg><span>Подложка</span></button>
 <button type="button" data-panel="toolText" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6V4h16v2M12 4v16m-4 0h8"/></svg><span>Текст</span></button>
 <button type="button" data-panel="toolImage" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="15.5" cy="8.5" r="1.5"/><path d="m4 15 4-4 9 9"/></svg><span>Картинка</span></button>
+<button type="button" data-panel="toolStickers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 14V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8z"/><path d="M14 20v-4a2 2 0 0 1 2-2h4M8 9h.01M14 9h.01M8 13q3 3 6 0"/></svg><span>Стикеры</span></button>
 <button type="button" data-panel="toolPaper" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9h16M9 9v11"/></svg><span>Фон и шаблон</span></button>
 <button type="button" data-panel="toolPages" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="7" width="12" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"/></svg><span>Страницы</span></button>
 <button id="preview" type="button"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg><span>Предпросмотр в чате</span></button>
@@ -96,6 +110,7 @@ const {
   background, ink, caption, size, style, font, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
   duplicatePage, restorePage, restoreText, stage, surface,
+  builtinStickers, packName, importPack, packStatus, packStickers, moreStickers, removeSticker,
 } = elements;
 const presets = {
   blank: '#ffffff',
@@ -163,7 +178,7 @@ const newBlock = (ink = '#342447', y = 430) => ({
 const photoShapes = ['original', 'circle', 'heart', 'star', 'diamond', 'flower'];
 const newPage = (preset = 'blank') => ({
   template: preset, background: presets[preset], zoom: 100, offsetX: 0, offsetY: 0, photoShape: 'original',
-  blocks: [newBlock()], selected: 0, selectedImage: false,
+  blocks: [newBlock()], selected: 0, selectedImage: false, stickers: [], selectedSticker: -1,
 });
 const pages = [newPage()];
 let pageIndex = 0;
@@ -172,6 +187,9 @@ let uploading = false;
 let deletedPage;
 const page = () => pages[pageIndex];
 const block = () => page().blocks[page().selected];
+const selectedTarget = surface => surface.stickers[surface.selectedSticker]
+  ?? (surface.selectedImage && surface.artwork ? 'image' : surface.blocks[surface.selected]);
+const isSticker = target => target?.kind === 'sticker';
 const canvasContext = card.getContext('2d');
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -214,7 +232,9 @@ async function saveDraft() {
   const db = await draftDatabase;
   if (!db || draftSaved || draftRestoring) return;
   try {
-    const snapshot = pages.map(({artwork, deletedText, ...surface}) => surface);
+    const snapshot = pages.map(({artwork, deletedText, ...surface}) => ({
+      ...surface, stickers: surface.stickers.map(({bitmap, ...sticker}) => sticker),
+    }));
     db.transaction('drafts', 'readwrite').objectStore('drafts')
       .put({draftId, pageIndex, pages: snapshot, surface: surface.value, savedAt: Date.now()}, 'current');
   } catch (error) {
@@ -245,6 +265,12 @@ async function restoreDraft() {
         if (!Object.hasOwn(fontFamilies, layer.font)) layer.font = 'system';
       }
       if (!photoShapes.includes(surface.photoShape)) surface.photoShape = 'original';
+      surface.stickers = (surface.stickers ?? []).slice(0, 20);
+      for (const sticker of surface.stickers) {
+        if (sticker.file) sticker.bitmap = await createImageBitmap(sticker.file).catch(() => undefined);
+      }
+      surface.stickers = surface.stickers.filter(sticker => sticker.emoji || sticker.bitmap);
+      surface.selectedSticker = -1;
       const file = surface.artworkFile;
       if (!file) continue;
       if (!bitmaps.has(file)) {
@@ -359,6 +385,10 @@ function photoOutline(ctx, shape) {
 }
 
 function targetBounds(target) {
+  if (isSticker(target)) return {
+    left: target.x - target.size / 2, top: target.y - target.size / 2,
+    width: target.size, height: target.size,
+  };
   if (target !== 'image') return textLayout(canvasContext, target);
   const {left, top, width, height, clipBottom} = artworkLayout(page());
   const x = Math.max(left, 32);
@@ -483,14 +513,30 @@ function draw(ctx, surface, showSelection = false) {
     const visible = left >= 0 && top >= 0 && left + width <= 900 && top + height <= 600;
     fits = fits && visible;
   });
+  for (const sticker of surface.stickers) {
+    ctx.save();
+    if (sticker.bitmap) {
+      const {bitmap, size, x, y} = sticker;
+      const scale = size / Math.max(bitmap.width, bitmap.height);
+      const width = bitmap.width * scale;
+      const height = bitmap.height * scale;
+      ctx.drawImage(bitmap, x - width / 2, y - height / 2, width, height);
+    } else {
+      ctx.font = `${sticker.size}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText(sticker.emoji, sticker.x, sticker.y);
+    }
+    ctx.restore();
+  }
   if (showSelection) {
-    const target = surface.selectedImage && surface.artwork ? 'image' : surface.blocks[surface.selected];
-    if (target === 'image' || target?.caption.trim()) drawSelection(ctx, target);
+    const target = selectedTarget(surface);
+    if (target === 'image' || isSticker(target) || target?.caption?.trim()) drawSelection(ctx, target);
   }
   return fits;
 }
 
 function refresh() {
+  removeSticker.hidden = !isSticker(selectedTarget(page()));
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveDraft, 350);
   const selected = page();
@@ -556,7 +602,8 @@ addPage.addEventListener('click', () => {
 duplicatePage.addEventListener('click', () => {
   if (uploading || pages.length >= MAX_PAGES) return;
   const source = page();
-  const copy = {...source, blocks: source.blocks.map(layer => ({...layer})), deletedText: undefined};
+  const copy = {...source, blocks: source.blocks.map(layer => ({...layer})),
+    stickers: source.stickers.map(sticker => ({...sticker})), deletedText: undefined};
   pages.splice(pageIndex + 1, 0, copy);
   goTo(pageIndex + 1);
 });
@@ -587,6 +634,7 @@ addText.addEventListener('click', () => {
   const y = Math.min(510, 90 + page().blocks.length * 66);
   page().blocks.push(newBlock('#342447', y));
   page().selected = page().blocks.length - 1;
+  page().selectedSticker = -1;
   page().selectedImage = false;
   syncText();
   caption.focus();
@@ -607,11 +655,13 @@ restoreText.addEventListener('click', () => {
   surface.selected = Math.min(index, surface.blocks.length);
   surface.blocks.splice(surface.selected, 0, layer);
   surface.deletedText = undefined;
+  surface.selectedSticker = -1;
   surface.selectedImage = false;
   syncText();
 });
 textBlock.addEventListener('change', () => {
   page().selected = Number(textBlock.value);
+  page().selectedSticker = -1;
   page().selectedImage = false;
   syncText();
 });
@@ -619,7 +669,10 @@ textBlock.addEventListener('change', () => {
 for (const control of [background, photoShape, zoom, offsetX, offsetY]) {
   control.addEventListener('input', () => {
     page()[control.id] = control.type === 'range' ? Number(control.value) : control.value;
-    if (control !== background) page().selectedImage = true;
+    if (control !== background) {
+      page().selectedSticker = -1;
+      page().selectedImage = true;
+    }
     refresh();
   });
 }
@@ -628,6 +681,7 @@ for (const control of [caption, ink, size, style, font, alignment]) {
     if (!block()) return;
     const layer = block();
     layer[control.id] = control === size ? Number(control.value) : control.value;
+    page().selectedSticker = -1;
     page().selectedImage = false;
     refresh();
     if (control === font) {
@@ -664,6 +718,7 @@ image.addEventListener('change', async () => {
     page().artworkFile = file;
     photoShape.value = page().photoShape = 'original';
     releaseUnusedArtwork(previousArtwork);
+    page().selectedSticker = -1;
     page().selectedImage = true;
     for (const control of [zoom, offsetX, offsetY]) {
       control.value = control.defaultValue;
@@ -681,10 +736,133 @@ remove.addEventListener('click', () => {
   delete page().artwork;
   delete page().artworkFile;
   releaseUnusedArtwork(previousArtwork);
+  page().selectedSticker = -1;
   page().selectedImage = false;
   image.value = '';
   imageControls.hidden = true;
   refresh();
+});
+
+const builtins = [
+  ['💗', 'Сердце'], ['🎀', 'Бант'], ['🧸', 'Мишка'], ['💌', 'Письмо'],
+  ['🌷', 'Тюльпан'], ['🦋', 'Бабочка'], ['✨', 'Искры'], ['🌙', 'Луна'],
+  ['🐈', 'Кот'], ['🍓', 'Клубника'], ['☁️', 'Облако'], ['🪐', 'Планета'],
+];
+
+function stickerButton(symbol, label) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = symbol;
+  button.setAttribute('aria-label', label);
+  return button;
+}
+
+function addSticker(sticker, current = page()) {
+  if (uploading || current !== page() || draftRestoring) {
+    sticker.bitmap?.close();
+    return;
+  }
+  if (current.stickers.length >= 20) {
+    sticker.bitmap?.close();
+    packStatus.textContent = 'На странице помещается до 20 стикеров.';
+    return;
+  }
+  const offset = (current.stickers.length % 6) * 15;
+  current.stickers.push({kind: 'sticker', size: 112, x: 450 + offset, y: 300 + offset, ...sticker});
+  current.selectedSticker = current.stickers.length - 1;
+  current.selectedImage = false;
+  refresh();
+}
+
+for (const [symbol, label] of builtins) {
+  const button = stickerButton(symbol, label);
+  button.addEventListener('click', () => addSticker({emoji: symbol}));
+  builtinStickers.append(button);
+}
+
+removeSticker.addEventListener('click', () => {
+  if (uploading || !isSticker(selectedTarget(page()))) return;
+  page().stickers.splice(page().selectedSticker, 1);
+  page().selectedSticker = -1;
+  refresh();
+});
+
+async function fetchStickerResource(endpoint, params) {
+  if (!app?.initData) throw new Error('Открой редактор из чата с Moodly.');
+  const result = await fetch(endpoint + '?' + new URLSearchParams(params), {
+    headers: {'X-Telegram-Init-Data': app.initData},
+  });
+  if (!result.ok) throw new Error(await result.text());
+  return result;
+}
+
+let importedStickers = [];
+let importedOffset = 0;
+function showMoreStickers() {
+  const start = importedOffset;
+  const batch = importedStickers.slice(start, start + 12);
+  importedOffset += batch.length;
+  moreStickers.hidden = importedOffset >= importedStickers.length;
+  for (const [index, item] of batch.entries()) {
+    const button = stickerButton(item.emoji, `Стикер ${start + index + 1} · ${item.emoji}`);
+    const download = () => fetchStickerResource('/postcards/stickers/image', {
+      file: item.file, signature: item.signature,
+    }).then(response => response.blob());
+    const thumbnail = download().catch(() => null);
+    thumbnail.then(blob => {
+      if (!blob || !button.isConnected) return;
+      const image = document.createElement('img');
+      const url = URL.createObjectURL(blob);
+      image.onload = image.onerror = () => URL.revokeObjectURL(url);
+      image.alt = '';
+      image.src = url;
+      button.replaceChildren(image);
+    });
+    button.addEventListener('click', async () => {
+      if (uploading || draftRestoring) return;
+      const current = page();
+      const revision = selection;
+      button.disabled = true;
+      try {
+        const file = await thumbnail ?? await download();
+        if (revision !== selection || current !== page()) return;
+        const bitmap = await createImageBitmap(file);
+        if (revision !== selection) { bitmap.close(); return; }
+        addSticker({file, bitmap}, current);
+      } catch {
+        packStatus.textContent = 'Не удалось добавить стикер. Попробуй ещё раз.';
+      } finally {
+        button.disabled = false;
+      }
+    });
+    packStickers.append(button);
+  }
+}
+moreStickers.addEventListener('click', showMoreStickers);
+
+importPack.addEventListener('click', async () => {
+  const input = packName.value.trim();
+  const link = input.match(/^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/(?:addstickers|addemoji)\/([A-Za-z0-9_]{1,64})(?:[\/?#].*)?$/i);
+  const name = link?.[1] ?? input;
+  if (!/^[A-Za-z0-9_]{1,64}$/.test(name)) {
+    packStatus.textContent = 'Вставь ссылку t.me/addstickers/… или название набора.';
+    return;
+  }
+  importPack.disabled = true;
+  packStatus.textContent = 'Загружаем набор…';
+  try {
+    const response = await fetchStickerResource('/postcards/stickers', {name});
+    const pack = await response.json();
+    importedStickers = pack.stickers;
+    importedOffset = 0;
+    packStickers.replaceChildren();
+    packStatus.textContent = importedStickers.length ? pack.title : 'В наборе нет доступных изображений.';
+    showMoreStickers();
+  } catch (error) {
+    packStatus.textContent = error.message || 'Не удалось загрузить набор.';
+  } finally {
+    importPack.disabled = false;
+  }
 });
 
 const pointers = new Map();
@@ -726,10 +904,10 @@ card.addEventListener('pointerdown', event => {
   pointers.set(event.pointerId, position);
   card.setPointerCapture(event.pointerId);
   if (!gesture) {
-    const selected = page().selectedImage ? 'image' : block();
+    const selected = selectedTarget(page());
     let target;
     let mode;
-    if ((selected === 'image' && page().artwork) || selected?.caption?.trim()) {
+    if ((selected === 'image' && page().artwork) || isSticker(selected) || selected?.caption?.trim()) {
       const handles = selectionHandles(targetBounds(selected));
       for (const name of ['move', 'scale']) {
         const handle = handles[name];
@@ -741,7 +919,8 @@ card.addEventListener('pointerdown', event => {
       }
     }
     if (!target) {
-      target = page().blocks.findLast(layer =>
+      target = page().stickers.findLast(sticker => contains(targetBounds(sticker), position, 10));
+      target ??= page().blocks.findLast(layer =>
         layer.caption.trim() && contains(targetBounds(layer), position, 18));
       if (!target && page().artwork && contains(targetBounds('image'), position)) target = 'image';
       mode = target ? 'direct' : 'swipe';
@@ -749,12 +928,13 @@ card.addEventListener('pointerdown', event => {
     gesture = {target, mode};
     if (target) {
       page().selectedImage = target === 'image';
-      if (target !== 'image') page().selected = page().blocks.indexOf(target);
+      page().selectedSticker = isSticker(target) ? page().stickers.indexOf(target) : -1;
+      if (target !== 'image' && !isSticker(target)) page().selected = page().blocks.indexOf(target);
       syncText();
     }
   } else {
     if (!gesture.target) {
-      gesture.target = page().selectedImage && page().artwork ? 'image' : block();
+      gesture.target = selectedTarget(page());
     }
     gesture.mode = 'direct';
   }
@@ -786,8 +966,8 @@ card.addEventListener('pointermove', event => {
       target.x = clamp(base.x + dx, 10, 890);
       target.y = clamp(base.y + dy, 10, 590);
     }
-    target.size = clamp(Math.round(base.size * factor), 12, 128);
-    size.value = target.size;
+    target.size = clamp(Math.round(base.size * factor), 12, isSticker(target) ? 360 : 128);
+    if (!isSticker(target)) size.value = target.size;
   }
   refresh();
 });
@@ -824,7 +1004,8 @@ preview.addEventListener('click', async () => {
     exportCanvas.width = 900;
     exportCanvas.height = 600;
     const exportContext = exportCanvas.getContext('2d');
-    const snapshot = pages.map(surface => ({...surface, blocks: surface.blocks.map(block => ({...block}))}));
+    const snapshot = pages.map(surface => ({...surface, blocks: surface.blocks.map(block => ({...block})),
+      stickers: surface.stickers.map(sticker => ({...sticker}))}));
     const surfaceColor = surface.value;
     const selectedFonts = new Set(snapshot.flatMap(page =>
       page.blocks.filter(layer => layer.caption.trim()).map(layer => layer.font)));
