@@ -41,8 +41,10 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <button id="restorePage" type="button" hidden>Вернуть удалённую страницу</button>
 </div>
 </section>
+<section id="toolSurface" class="panel" hidden>
+<label>Цвет вокруг открытки<input id="surface" type="color" value="#efc9e1"></label>
+</section>
 <section id="toolPaper" class="panel" hidden>
-<label>Подложка просмотра<input id="surface" type="color" value="#efc9e1"></label>
 <label>Цвет страницы<input id="background" type="color" value="#ffffff"></label>
 <label>Шаблон<select id="template"><option value="blank">Чистый фон</option><optgroup label="Коллекция Moodly"><option value="cats">Котики и сердечки</option><option value="love_letter">Письмо среди цветов</option><option value="botanical">Ботаническая рамка</option><option value="winter">Зимний фонарь</option><option value="blue_flowers">Голубые цветы</option><option value="spring">Цветы и ленты</option><option value="cats_vector">Котики · иллюстрация</option><option value="love_letter_vector">Письмо · иллюстрация</option><option value="botanical_vector">Ботаника · иллюстрация</option></optgroup></select></label>
 </section>
@@ -71,6 +73,7 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 </section>
 <div id="status" role="status"></div>
 <div class="tools" aria-label="Инструменты редактора">
+<button type="button" data-panel="toolSurface" aria-expanded="false">Подложка</button>
 <button type="button" data-panel="toolText" aria-expanded="false">Текст</button>
 <button type="button" data-panel="toolImage" aria-expanded="false">Картинка</button>
 <button type="button" data-panel="toolPaper" aria-expanded="false">Фон и шаблон</button>
@@ -153,10 +156,12 @@ for (const tool of tools) tool.addEventListener('click', () => {
 function showSurface() {
   stage.style.backgroundColor = surface.value;
 }
-surface.addEventListener('input', () => {
+function updateSurface() {
   showSurface();
   refresh();
-});
+}
+surface.addEventListener('input', updateSurface);
+surface.addEventListener('change', updateSurface);
 let draftRestoring = true;
 const draftDatabase = new Promise(resolve => {
   if (!draftId || !app?.initData || !window.indexedDB) return resolve(null);
