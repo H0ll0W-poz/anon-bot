@@ -53,6 +53,7 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <section id="toolImage" class="panel" hidden>
 <label>Своя картинка<input id="image" type="file" accept="image/*"></label>
 <section id="imageControls" hidden>
+<label>Форма фото<select id="photoShape"><option value="original">Оригинал</option><option value="circle">Круг</option><option value="heart">Сердце</option><option value="star">Звезда</option><option value="diamond">Ромб</option><option value="flower">Цветок</option></select></label>
 <div class="grid">
 <label>Масштаб картинки<input id="zoom" type="range" min="25" max="400" value="100"></label>
 <label>Влево / вправо<input id="offsetX" aria-label="Положение картинки по горизонтали" type="range" min="-380" max="380" value="0"></label>
@@ -91,7 +92,7 @@ app?.ready();
 app?.expand();
 const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(element => [element.id, element]));
 const {
-  card, template, image, imageControls, zoom, offsetX, offsetY, remove,
+  card, template, image, imageControls, photoShape, zoom, offsetX, offsetY, remove,
   background, ink, caption, size, style, font, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
   duplicatePage, restorePage, restoreText, stage, surface,
@@ -159,8 +160,9 @@ function loadDecorativeFont(key) {
 const newBlock = (ink = '#342447', y = 430) => ({
   caption: '', ink, size: 42, style: 'normal', font: 'system', alignment: 'center', x: 450, y,
 });
+const photoShapes = ['original', 'circle', 'heart', 'star', 'diamond', 'flower'];
 const newPage = (preset = 'blank') => ({
-  template: preset, background: presets[preset], zoom: 100, offsetX: 0, offsetY: 0,
+  template: preset, background: presets[preset], zoom: 100, offsetX: 0, offsetY: 0, photoShape: 'original',
   blocks: [newBlock()], selected: 0, selectedImage: false,
 });
 const pages = [newPage()];
@@ -242,6 +244,7 @@ async function restoreDraft() {
         }
         if (!Object.hasOwn(fontFamilies, layer.font)) layer.font = 'system';
       }
+      if (!photoShapes.includes(surface.photoShape)) surface.photoShape = 'original';
       const file = surface.artworkFile;
       if (!file) continue;
       if (!bitmaps.has(file)) {
@@ -320,13 +323,39 @@ function artworkLayout(surface) {
   const hasText = surface.blocks.some(layer => layer.caption.trim());
   const artHeight = hasText ? 250 : 500;
   const scale = Math.min(760 / art.width, artHeight / art.height) * surface.zoom / 100;
-  const width = art.width * scale;
-  const height = art.height * scale;
+  const shaped = surface.photoShape !== 'original';
+  const width = shaped ? artHeight * surface.zoom / 100 : art.width * scale;
+  const height = shaped ? width : art.height * scale;
   return {
     width, height, artHeight, clipBottom: hasText ? 295 : 568,
     left: (900 - width) / 2 + surface.offsetX,
     top: (hasText ? 160 : 300) - height / 2 + surface.offsetY * artHeight / 200,
   };
+}
+
+function photoOutline(ctx, shape) {
+  ctx.beginPath();
+  if (shape === 'circle') {
+    ctx.arc(.5, .5, .5, 0, Math.PI * 2);
+  } else if (shape === 'heart') {
+    ctx.moveTo(.5, .94);
+    ctx.bezierCurveTo(.36, .81, 0, .56, 0, .31);
+    ctx.bezierCurveTo(0, .05, .32, 0, .5, .25);
+    ctx.bezierCurveTo(.68, 0, 1, .05, 1, .31);
+    ctx.bezierCurveTo(1, .56, .64, .81, .5, .94);
+  } else {
+    const points = {star: 10, diamond: 4, flower: 120}[shape];
+    for (let i = 0; i < points; i++) {
+      const angle = 2 * Math.PI * i / points;
+      const radius = shape === 'flower' ? .41 + .09 * Math.cos(6 * angle)
+        : shape === 'star' && i % 2 ? .22 : .5;
+      const x = .5 + radius * Math.sin(angle);
+      const y = .5 - radius * Math.cos(angle);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+  }
+  ctx.closePath();
 }
 
 function targetBounds(target) {
@@ -428,7 +457,17 @@ function draw(ctx, surface, showSelection = false) {
     ctx.beginPath();
     ctx.rect(32, 32, 836, clipBottom - 32);
     ctx.clip();
-    ctx.drawImage(surface.artwork, left, top, width, height);
+    const art = surface.artwork;
+    if (surface.photoShape === 'original') {
+      ctx.drawImage(art, left, top, width, height);
+    } else {
+      ctx.translate(left, top);
+      ctx.scale(width, height);
+      photoOutline(ctx, surface.photoShape);
+      ctx.clip();
+      const side = Math.min(art.width, art.height);
+      ctx.drawImage(art, (art.width - side) / 2, (art.height - side) / 2, side, side, 0, 0, 1, 1);
+    }
     ctx.restore();
   }
 
@@ -492,7 +531,7 @@ function goTo(index) {
   selection++;
   pageIndex = index;
   image.value = '';
-  for (const control of [template, background, zoom, offsetX, offsetY]) {
+  for (const control of [template, background, photoShape, zoom, offsetX, offsetY]) {
     control.value = page()[control.id];
   }
   imageControls.hidden = !page().artwork;
@@ -577,7 +616,7 @@ textBlock.addEventListener('change', () => {
   syncText();
 });
 
-for (const control of [background, zoom, offsetX, offsetY]) {
+for (const control of [background, photoShape, zoom, offsetX, offsetY]) {
   control.addEventListener('input', () => {
     page()[control.id] = control.type === 'range' ? Number(control.value) : control.value;
     if (control !== background) page().selectedImage = true;
@@ -623,6 +662,7 @@ image.addEventListener('change', async () => {
     const previousArtwork = page().artwork;
     page().artwork = bitmap;
     page().artworkFile = file;
+    photoShape.value = page().photoShape = 'original';
     releaseUnusedArtwork(previousArtwork);
     page().selectedImage = true;
     for (const control of [zoom, offsetX, offsetY]) {
