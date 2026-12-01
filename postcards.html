@@ -37,6 +37,11 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <h1>Открытка</h1>
 <div id="stage"><canvas id="card" width="900" height="600" aria-label="Предпросмотр открытки"></canvas></div>
 <small>Свайп по фону листает страницы. Коснись текста или картинки: верхняя ручка перемещает, нижняя меняет размер. Можно двигать одним пальцем и масштабировать двумя.</small>
+<div class="actions" aria-label="История изменений">
+<button id="undoEdit" type="button" disabled>↶ Отменить</button>
+<button id="redoEdit" type="button" disabled>↷ Повторить</button>
+<small id="draftStatus" role="status"></small>
+</div>
 <nav aria-label="Страницы открытки">
 <button id="previous" type="button" aria-label="Предыдущая страница">‹</button>
 <span id="pageNumber" aria-live="polite"></span>
@@ -155,7 +160,7 @@ const {
   background, ink, caption, size, style, font, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
   duplicatePage, restorePage, restoreText, stage, surface,
-  layerList, layerUp, layerDown, layerEdit,
+  layerList, layerUp, layerDown, layerEdit, undoEdit, redoEdit, draftStatus,
   builtinStickers, packName, importPack, packStatus, packStickers, moreStickers, removeSticker,
 } = elements;
 const presets = {
@@ -249,6 +254,8 @@ const canvasContext = card.getContext('2d');
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 const draftId = new URL(location.href).searchParams.get('draft');
+const draftUser = app?.initDataUnsafe?.user?.id;
+const draftKey = Number.isSafeInteger(draftUser) ? `user:${draftUser}` : `draft:${draftId}`;
 let saveTimer;
 let draftSaved = false;
 const tools = [...document.querySelectorAll('[data-panel]')];
@@ -292,9 +299,16 @@ async function saveDraft() {
     const snapshot = pages.map(({artwork, deletedText, ...surface}) => ({
       ...surface, stickers: surface.stickers.map(({bitmap, ...sticker}) => sticker),
     }));
-    db.transaction('drafts', 'readwrite').objectStore('drafts')
-      .put({draftId, pageIndex, pages: snapshot, surface: surface.value, savedAt: Date.now()}, 'current');
+    const transaction = db.transaction('drafts', 'readwrite');
+    transaction.objectStore('drafts')
+      .put({draftId, pageIndex, pages: snapshot, surface: surface.value, savedAt: Date.now()}, draftKey);
+    await new Promise((resolve, reject) => {
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error);
+    });
+    if (!draftSaved) draftStatus.textContent = 'Черновик сохранён';
   } catch (error) {
+    draftStatus.textContent = 'Не удалось сохранить черновик';
     console.warn('Не удалось сохранить черновик Moodly', error);
   }
 }
@@ -303,12 +317,15 @@ async function restoreDraft() {
   const db = await draftDatabase;
   if (!db) return;
   try {
-    const saved = await new Promise((resolve, reject) => {
-      const request = db.transaction('drafts').objectStore('drafts').get('current');
+    const readDraft = key => new Promise((resolve, reject) => {
+      const request = db.transaction('drafts').objectStore('drafts').get(key);
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    if (saved?.draftId !== draftId || Date.now() - saved.savedAt > 24 * 60 * 60 * 1000
+    const latest = await readDraft(draftKey);
+    const legacy = latest ? null : await readDraft('current');
+    const saved = latest ?? (legacy?.draftId === draftId ? legacy : null);
+    if (!saved || Date.now() - saved.savedAt > 24 * 60 * 60 * 1000
         || !Array.isArray(saved.pages) || !saved.pages.length || saved.pages.length > MAX_PAGES) return;
 
     const bitmaps = new Map();
@@ -361,6 +378,11 @@ async function discardDraft() {
     request.onsuccess = () => {
       if (request.result?.draftId === draftId) store.delete('current');
     };
+    store.delete(draftKey);
+    await new Promise((resolve, reject) => {
+      store.transaction.oncomplete = resolve;
+      store.transaction.onabort = () => reject(store.transaction.error);
+    });
   } catch (error) {
     console.warn('Не удалось удалить черновик Moodly', error);
   }
@@ -369,6 +391,87 @@ async function discardDraft() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') void saveDraft();
 });
+
+window.addEventListener('pagehide', () => { void saveDraft(); });
+
+const undoStack = [];
+const redoStack = [];
+let lastEdit;
+let lastGroup;
+let inputGroup;
+let applyingHistory = false;
+const historyLimit = 25;
+
+function clonePageForHistory(source) {
+  return {...source, photoTransform: {...source.photoTransform}, crop: {...source.crop},
+    layerOrder: [...(source.layerOrder ?? [])], blocks: source.blocks.map(layer => ({...layer})),
+    stickers: source.stickers.map(sticker => ({...sticker, transform: {...sticker.transform}})),
+    deletedText: source.deletedText && {...source.deletedText, layer: {...source.deletedText.layer}}};
+}
+
+function captureEdit() {
+  const snapshot = {pages: pages.map(clonePageForHistory), pageIndex, surface: surface.value,
+    deletedPage: deletedPage && {...deletedPage, surface: clonePageForHistory(deletedPage.surface)}};
+  const media = [];
+  const content = snapshot.pages.map(({selected, selectedImage, selectedSticker, deletedText, artwork, artworkFile, ...sheet}) => {
+    media.push(artworkFile ?? artwork, ...sheet.stickers.map(sticker => sticker.file ?? sticker.bitmap));
+    return {...sheet, stickers: sheet.stickers.map(({bitmap, file, ...sticker}) => sticker)};
+  });
+  return {snapshot, media, fingerprint: JSON.stringify([snapshot.surface, content])};
+}
+
+function syncHistory() {
+  if (draftRestoring || applyingHistory) return;
+  const current = captureEdit();
+  const changed = lastEdit && (current.fingerprint !== lastEdit.fingerprint
+    || current.media.some((file, i) => file !== lastEdit.media[i]));
+  if (changed) {
+    const group = gesture ?? inputGroup;
+    if (!group || group !== lastGroup) {
+      undoStack.push(lastEdit);
+      if (undoStack.length > historyLimit) undoStack.shift();
+    }
+    lastGroup = group;
+    redoStack.length = 0;
+  }
+  lastEdit = current;
+  undoEdit.disabled = uploading || !undoStack.length;
+  redoEdit.disabled = uploading || !redoStack.length;
+}
+
+function applyHistory(from, to) {
+  if (uploading || draftRestoring || gesture || !from.length) return;
+  to.push(lastEdit);
+  const {snapshot} = from.pop();
+  applyingHistory = true;
+  try {
+    pages.splice(0, pages.length, ...snapshot.pages.map(clonePageForHistory));
+    deletedPage = snapshot.deletedPage && {...snapshot.deletedPage,
+      surface: clonePageForHistory(snapshot.deletedPage.surface)};
+    surface.value = snapshot.surface;
+    showSurface();
+    goTo(snapshot.pageIndex);
+  } finally {
+    applyingHistory = false;
+  }
+  lastEdit = undefined;
+  lastGroup = undefined;
+  inputGroup = undefined;
+  syncHistory();
+  void saveDraft();
+}
+
+undoEdit.addEventListener('click', () => applyHistory(undoStack, redoStack));
+redoEdit.addEventListener('click', () => applyHistory(redoStack, undoStack));
+document.addEventListener('input', event => {
+  const target = event.target;
+  if (target === caption || target.type === 'range' || target.type === 'color') {
+    if (inputGroup?.target !== target) inputGroup = {target};
+  } else inputGroup = undefined;
+}, true);
+for (const type of ['change', 'focusout', 'pointerdown']) {
+  document.addEventListener(type, () => { inputGroup = undefined; }, true);
+}
 
 function wrapText(ctx, text, maxWidth) {
   const lines = [];
@@ -813,6 +916,7 @@ layerEdit.addEventListener('click', () => {
 function refresh() {
   syncVisualControls();
   syncLayers();
+  syncHistory();
   removeSticker.hidden = !isSticker(selectedTarget(page()));
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveDraft, 350);
@@ -886,17 +990,11 @@ duplicatePage.addEventListener('click', () => {
   goTo(pageIndex + 1);
 });
 
-function releaseUnusedArtwork(artwork) {
-  if (artwork && deletedPage?.surface.artwork !== artwork
-      && !pages.some(surface => surface.artwork === artwork)) artwork.close();
-}
-
 removePage.addEventListener('click', () => {
   if (uploading || pages.length === 1) return;
-  const previousDeletion = deletedPage;
   const [removed] = pages.splice(pageIndex, 1);
   deletedPage = {surface: removed, index: pageIndex};
-  releaseUnusedArtwork(previousDeletion?.surface.artwork);
+
   goTo(Math.min(pageIndex, pages.length - 1));
 });
 restorePage.addEventListener('click', () => {
@@ -991,13 +1089,13 @@ image.addEventListener('change', async () => {
   try {
     const bitmap = await createImageBitmap(file);
     if (current !== selection) { bitmap.close(); return; }
-    const previousArtwork = page().artwork;
+
     page().artwork = bitmap;
     page().artworkFile = file;
     page().photoTransform = defaultTransform();
     page().crop = defaultCrop();
     photoShape.value = page().photoShape = 'original';
-    releaseUnusedArtwork(previousArtwork);
+
     page().selectedSticker = -1;
     page().selectedImage = true;
     for (const control of [zoom, offsetX, offsetY]) {
@@ -1012,10 +1110,10 @@ image.addEventListener('change', async () => {
 });
 remove.addEventListener('click', () => {
   selection++;
-  const previousArtwork = page().artwork;
+
   delete page().artwork;
   delete page().artworkFile;
-  releaseUnusedArtwork(previousArtwork);
+
   page().selectedSticker = -1;
   page().selectedImage = false;
   image.value = '';
@@ -1272,6 +1370,7 @@ function endPointer(event) {
   }
   const ended = gesture;
   gesture = undefined;
+  if (ended.mode !== 'swipe') void saveDraft();
   if (event.type !== 'pointerup' || ended.mode !== 'swipe') return;
   const {x, y} = point(event);
   const dx = x - ended.origin.x;
