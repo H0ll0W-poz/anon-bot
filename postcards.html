@@ -4,6 +4,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Открытки Moodly</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Amatic+SC&amp;family=Caveat&amp;family=Kurale&amp;family=Ruslan+Display&amp;display=swap">
 <style>
 :root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;background:var(--tg-theme-bg-color,#f7f2fa);color:var(--tg-theme-text-color,#261a30);font:16px system-ui}main{max-width:630px;margin:auto;padding:20px;display:grid;gap:16px}h1{margin:0;font-size:28px}canvas{width:100%;border-radius:16px;display:block}label{display:grid;gap:6px}input,textarea,select,button{font:inherit;max-width:100%}textarea,select,button{border:1px solid #91859a;border-radius:9px;padding:8px}textarea{width:100%;resize:vertical}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}button{background:var(--tg-theme-button-color,#634499);color:var(--tg-theme-button-text-color,#fff);min-height:46px;border:0}button:disabled{opacity:.55}#status:empty{display:none}
 canvas{touch-action:none}
@@ -69,7 +70,7 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <label>Текстовый блок<select id="textBlock"></select></label>
 <label>Текст<textarea id="caption" maxlength="1000" rows="3" placeholder="Напиши пожелание"></textarea></label>
 <div class="grid"><label>Размер<input id="size" type="range" min="12" max="128" value="42"></label><label>Стиль<select id="style"><option value="normal">Обычный</option><option value="bold">Жирный</option><option value="italic">Курсив</option></select></label></div>
-<label>Шрифт<select id="font"><option value="system">Системный</option><option value="georgia">Georgia</option><option value="times">Times New Roman</option><option value="verdana">Verdana</option><option value="trebuchet">Trebuchet MS</option><option value="courier">Courier New</option></select></label>
+<label>Шрифт<select id="font"><optgroup label="Декоративные · кириллица"><option value="ruslan">Ruslan Display · под старину</option><option value="caveat">Caveat · рукописный</option><option value="amatic">Amatic SC · узкий рисованный</option><option value="kurale">Kurale · фигурные засечки</option></optgroup><optgroup label="Системные"><option value="system" selected>Системный</option><option value="georgia">Georgia</option><option value="times">Times New Roman</option><option value="verdana">Verdana</option><option value="trebuchet">Trebuchet MS</option><option value="courier">Courier New</option></optgroup></select></label>
 <label>Выравнивание текста<select id="alignment"><option value="left">Слева</option><option value="center" selected>По центру</option><option value="right">Справа</option></select></label>
 </section>
 <div id="status" role="status"></div>
@@ -125,7 +126,14 @@ function loadTemplateImage(key) {
 
 const MAX_PAGES = 6;
 const MAX_BLOCKS = 12;
+const decorativeFonts = {
+  ruslan: '"Ruslan Display"',
+  caveat: 'Caveat',
+  amatic: '"Amatic SC"',
+  kurale: 'Kurale',
+};
 const fontFamilies = {
+  ...decorativeFonts,
   system: 'system-ui',
   georgia: 'Georgia, "Noto Serif", serif',
   times: '"Times New Roman", "Liberation Serif", serif',
@@ -133,6 +141,20 @@ const fontFamilies = {
   trebuchet: '"Trebuchet MS", "Noto Sans", sans-serif',
   courier: '"Courier New", "Liberation Mono", monospace',
 };
+const fontLoads = new Map();
+function loadDecorativeFont(key) {
+  if (!Object.hasOwn(decorativeFonts, key)) return Promise.resolve();
+  if (!fontLoads.has(key)) {
+    const loading = document.fonts.load(`16px ${decorativeFonts[key]}`, 'С днём рождения! Moodly').then(faces => {
+      if (!faces.length) throw new Error('Шрифт не загрузился. Попробуй ещё раз.');
+    }).catch(() => {
+      fontLoads.delete(key);
+      throw new Error(`Не удалось загрузить шрифт ${decorativeFonts[key].replaceAll('"', '')}. Попробуй ещё раз.`);
+    });
+    fontLoads.set(key, loading);
+  }
+  return fontLoads.get(key);
+}
 const newBlock = (ink = '#342447', y = 430) => ({
   caption: '', ink, size: 42, style: 'normal', font: 'system', alignment: 'center', x: 450, y,
 });
@@ -564,9 +586,18 @@ for (const control of [background, zoom, offsetX, offsetY]) {
 for (const control of [caption, ink, size, style, font, alignment]) {
   control.addEventListener('input', () => {
     if (!block()) return;
-    block()[control.id] = control === size ? Number(control.value) : control.value;
+    const layer = block();
+    layer[control.id] = control === size ? Number(control.value) : control.value;
     page().selectedImage = false;
     refresh();
+    if (control === font) {
+      const key = layer.font;
+      loadDecorativeFont(key).then(() => {
+        if (!uploading && block() === layer && layer.font === key) refresh();
+      }).catch(error => {
+        if (!uploading && block() === layer && layer.font === key) status.textContent = error.message;
+      });
+    }
   });
 }
 caption.addEventListener('change', syncText);
@@ -754,7 +785,12 @@ preview.addEventListener('click', async () => {
     const exportContext = exportCanvas.getContext('2d');
     const snapshot = pages.map(surface => ({...surface, blocks: surface.blocks.map(block => ({...block}))}));
     const surfaceColor = surface.value;
-    await Promise.all(snapshot.map(page => loadTemplateImage(page.template)));
+    const selectedFonts = new Set(snapshot.flatMap(page =>
+      page.blocks.filter(layer => layer.caption.trim()).map(layer => layer.font)));
+    await Promise.all([
+      ...snapshot.map(page => loadTemplateImage(page.template)),
+      ...[...selectedFonts].map(loadDecorativeFont),
+    ]);
     const body = new FormData();
     const blobs = snapshot.map((surface, index) => {
       if (!draw(exportContext, surface)) {
@@ -781,6 +817,12 @@ preview.addEventListener('click', async () => {
 });
 const editor = document.querySelector('main');
 editor.inert = true;
+for (const key of Object.keys(decorativeFonts)) {
+  loadDecorativeFont(key).then(() => {
+    if (!uploading && page().blocks.some(layer => layer.font === key)) refresh();
+  }).catch(() => {});
+}
+
 restoreDraft().finally(() => {
   draftRestoring = false;
   editor.inert = false;
