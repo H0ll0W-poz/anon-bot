@@ -19,9 +19,12 @@ h1 { margin: 0; font-size: 22px; }
 .book { position: absolute; inset: 0; transform-style: preserve-3d; }
 .sheet, .leaf, .face { position: absolute; width: 50%; height: 100%; }
 .sheet { top: 0; background: #fffaf4; box-shadow: 0 8px 20px #30132945; }
-.left { left: 0; border-radius: 7px 0 0 7px; }
-.right { left: 50%; border-radius: 0 7px 7px 0; }
-.cover { left: 25%; border-radius: 7px; }
+.left { left: 0; }
+.right { left: 50%; }
+.cover { left: 25%; }
+.left, .face-left { border-radius: 7px 0 0 7px; }
+.right, .face-right { border-radius: 0 7px 7px 0; }
+.cover, .face-cover { border-radius: 7px; }
 .sheet img, .face img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
 .leaf { top: 0; z-index: 2; transform-style: preserve-3d; }
 .face { inset: 0; width: 100%; backface-visibility: hidden; background: #fffaf4; box-shadow: 0 8px 20px #30132945; }
@@ -113,7 +116,9 @@ function step(direction) {
   leaf.className = 'leaf';
   leaf.style.left = forward ? '50%' : '0';
   leaf.style.transformOrigin = forward ? 'left center' : 'right center';
-  leaf.append(paperSheet(from, 'face'), paperSheet(to, 'face'));
+  const frontShape = spread === 0 ? 'cover' : forward ? 'right' : 'left';
+  const backShape = target === 0 ? 'cover' : forward ? 'left' : 'right';
+  leaf.append(paperSheet(from, 'face face-' + frontShape), paperSheet(to, 'face face-' + backShape));
 
   // The stationary pages and the rotating leaf use the same spine.
   const left = forward ? spread * 2 - 1 : target * 2 - 1;
