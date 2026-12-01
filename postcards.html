@@ -52,7 +52,7 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <label>Своя картинка<input id="image" type="file" accept="image/*"></label>
 <section id="imageControls" hidden>
 <div class="grid">
-<label>Масштаб картинки<input id="zoom" type="range" min="25" max="180" value="100"></label>
+<label>Масштаб картинки<input id="zoom" type="range" min="25" max="400" value="100"></label>
 <label>Влево / вправо<input id="offsetX" aria-label="Положение картинки по горизонтали" type="range" min="-380" max="380" value="0"></label>
 <label>Вверх / вниз<input id="offsetY" aria-label="Положение картинки по вертикали" type="range" min="-100" max="100" value="0"></label>
 <button id="remove" type="button">Убрать картинку</button>
@@ -691,7 +691,7 @@ card.addEventListener('pointermove', event => {
       offsetX.value = page().offsetX;
       offsetY.value = page().offsetY;
     }
-    page().zoom = clamp(Math.round(base.size * factor), 25, 180);
+    page().zoom = clamp(Math.round(base.size * factor), Number(zoom.min), Number(zoom.max));
     zoom.value = page().zoom;
   } else {
     if (mode !== 'scale') {
