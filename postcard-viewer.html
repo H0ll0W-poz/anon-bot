@@ -14,7 +14,7 @@ body {
 main { max-width: 780px; min-height: 100dvh; box-sizing: border-box; margin: auto; padding: 22px; display: flex; flex-direction: column; }
 h1 { margin: 0; font-size: 22px; }
 #status { margin: auto; text-align: center; }
-#pages { position: relative; width: 100%; aspect-ratio: 3; margin: auto 0; perspective: 1050px; touch-action: pan-y; user-select: none; }
+#pages { position: relative; width: 100%; aspect-ratio: 3; margin: auto 0; perspective: 1050px; transform: perspective(1200px) rotateZ(-4deg) rotateY(-7deg) rotateX(16deg); touch-action: pan-y; user-select: none; }
 #pages:empty { display: none; }
 .book { position: absolute; inset: 0; transform-style: preserve-3d; }
 .sheet, .leaf, .face { position: absolute; width: 50%; height: 100%; }
