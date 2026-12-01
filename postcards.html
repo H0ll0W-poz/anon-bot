@@ -97,6 +97,16 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <label>Текст<textarea id="caption" maxlength="1000" rows="3" placeholder="Напиши пожелание"></textarea></label>
 <div class="grid"><label>Размер<input id="size" type="range" min="12" max="128" value="42"></label><label>Стиль<select id="style"><option value="normal">Обычный</option><option value="bold">Жирный</option><option value="italic">Курсив</option></select></label></div>
 <label>Шрифт<select id="font"><optgroup label="Декоративные · кириллица"><option value="ruslan">Ruslan Display</option><option value="caveat">Caveat</option><option value="amatic">Amatic SC</option><option value="kurale">Kurale</option></optgroup><optgroup label="Системные"><option value="system" selected>Системный</option><option value="georgia">Georgia</option><option value="times">Times New Roman</option><option value="verdana">Verdana</option><option value="trebuchet">Trebuchet MS</option><option value="courier">Courier New</option></optgroup></select></label>
+<details><summary>Эффекты текста</summary>
+<div class="grid">
+<label>Цвет обводки<input id="outlineColor" type="color" value="#ffffff"></label>
+<label>Толщина обводки<input id="outlineWidth" type="range" min="0" max="16" value="0"></label>
+<label>Цвет тени<input id="shadowColor" type="color" value="#342447"></label>
+<label>Мягкость тени<input id="shadowBlur" type="range" min="0" max="30" value="0"></label>
+<label>Заливка<select id="fillMode"><option value="solid">Однотонная</option><option value="gradient">Градиент</option></select></label>
+<label>Второй цвет градиента<input id="gradientColor" type="color" value="#e34e93"></label>
+<label>Угол градиента<input id="gradientAngle" type="range" min="0" max="360" value="0"></label>
+</div></details>
 <label>Выравнивание текста<select id="alignment"><option value="left">Слева</option><option value="center" selected>По центру</option><option value="right">Справа</option></select></label>
 </section>
 <section id="toolStickers" class="panel" hidden>
@@ -114,6 +124,14 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 </div>
 <button id="removeSticker" type="button" hidden>Удалить выбранный стикер</button>
 </section>
+<section id="toolLayers" class="panel" hidden>
+<label>Слои страницы<select id="layerList" size="4"></select></label>
+<div class="actions">
+<button id="layerUp" type="button">↑ Выше</button>
+<button id="layerDown" type="button">↓ Ниже</button>
+<button id="layerEdit" type="button">Настроить слой</button>
+</div>
+</section>
 <div id="status" role="status"></div>
 <div class="tools" aria-label="Инструменты редактора">
 <button type="button" data-panel="toolSurface" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="7" width="14" height="13" rx="2"/><path d="M7 7V5a1 1 0 0 1 1-1h11a2 2 0 0 1 2 2v10a1 1 0 0 1-1 1h-3"/></svg><span>Подложка</span></button>
@@ -121,6 +139,7 @@ main{min-height:100dvh;display:flex;flex-direction:column;gap:12px}
 <button type="button" data-panel="toolImage" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="15.5" cy="8.5" r="1.5"/><path d="m4 15 4-4 9 9"/></svg><span>Картинка</span></button>
 <button type="button" data-panel="toolStickers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 14V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8z"/><path d="M14 20v-4a2 2 0 0 1 2-2h4M8 9h.01M14 9h.01M8 13q3 3 6 0"/></svg><span>Стикеры</span></button>
 <button type="button" data-panel="toolPaper" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9h16M9 9v11"/></svg><span>Фон и шаблон</span></button>
+<button type="button" data-panel="toolLayers" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 3 9 5-9 5-9-5zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg><span>Слои</span></button>
 <button type="button" data-panel="toolPages" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="7" width="12" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"/></svg><span>Страницы</span></button>
 <button id="preview" type="button"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg><span>Предпросмотр в чате</span></button>
 </div>
@@ -136,6 +155,7 @@ const {
   background, ink, caption, size, style, font, alignment, preview, status,
   previous, next, pageNumber, addPage, removePage, addText, removeText, textBlock,
   duplicatePage, restorePage, restoreText, stage, surface,
+  layerList, layerUp, layerDown, layerEdit,
   builtinStickers, packName, importPack, packStatus, packStickers, moreStickers, removeSticker,
 } = elements;
 const presets = {
@@ -198,15 +218,21 @@ function loadDecorativeFont(key) {
   }
   return fontLoads.get(key);
 }
+const textEffects = {
+  outlineColor: '#ffffff', outlineWidth: 0, shadowColor: '#342447', shadowBlur: 0,
+  fillMode: 'solid', gradientColor: '#e34e93', gradientAngle: 0,
+};
+const textControls = [caption, ink, size, style, font, alignment,
+  ...Object.keys(textEffects).map(key => elements[key])];
 const newBlock = (ink = '#342447', y = 430) => ({
-  caption: '', ink, size: 42, style: 'normal', font: 'system', alignment: 'center', x: 450, y,
+  ...textEffects, id: crypto.randomUUID(), caption: '', ink, size: 42, style: 'normal', font: 'system', alignment: 'center', x: 450, y,
 });
 const photoShapes = ['original', 'circle', 'heart', 'star', 'diamond', 'flower'];
 const defaultTransform = () => ({rotation: 0, opacity: 100, flipX: false, flipY: false});
 const defaultCrop = () => ({left: 0, right: 0, top: 0, bottom: 0});
 const newPage = (preset = 'blank') => ({
   template: preset, background: presets[preset], zoom: 100, offsetX: 0, offsetY: 0, photoShape: 'original',
-  photoTransform: defaultTransform(), crop: defaultCrop(),
+  photoTransform: defaultTransform(), crop: defaultCrop(), layerOrder: [],
   blocks: [newBlock()], selected: 0, selectedImage: false, stickers: [], selectedSticker: -1,
 });
 const pages = [newPage()];
@@ -226,13 +252,15 @@ const draftId = new URL(location.href).searchParams.get('draft');
 let saveTimer;
 let draftSaved = false;
 const tools = [...document.querySelectorAll('[data-panel]')];
-for (const tool of tools) tool.addEventListener('click', () => {
-  const open = tool.getAttribute('aria-expanded') !== 'true';
+function openTool(panel) {
   for (const item of tools) {
-    const selected = open && item === tool;
+    const selected = item.dataset.panel === panel;
     item.setAttribute('aria-expanded', String(selected));
     elements[item.dataset.panel].hidden = !selected;
   }
+}
+for (const tool of tools) tool.addEventListener('click', () => {
+  openTool(tool.getAttribute('aria-expanded') === 'true' ? null : tool.dataset.panel);
 });
 function showSurface() {
   stage.style.backgroundColor = surface.value;
@@ -287,6 +315,8 @@ async function restoreDraft() {
     for (const surface of saved.pages) {
       if (!Object.hasOwn(presets, surface.template)) surface.template = "blank";
       for (const layer of surface.blocks) {
+        layer.id ??= crypto.randomUUID();
+        for (const [key, value] of Object.entries(textEffects)) layer[key] ??= value;
         if (layer.style === 'serif') {
           layer.font = 'georgia';
           layer.style = 'normal';
@@ -298,6 +328,7 @@ async function restoreDraft() {
       surface.crop ??= defaultCrop();
       surface.stickers = (surface.stickers ?? []).slice(0, 20);
       for (const sticker of surface.stickers) {
+        sticker.id ??= crypto.randomUUID();
         sticker.transform ??= defaultTransform();
         if (sticker.file) sticker.bitmap = await createImageBitmap(sticker.file).catch(() => undefined);
       }
@@ -545,6 +576,89 @@ function drawCatsTemplate(ctx, image) {
   }
 }
 
+function drawPhoto(ctx, surface) {
+  const {left, top, width, height, clipBottom} = artworkLayout(surface);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(32, 32, 836, clipBottom - 32);
+  ctx.clip();
+  const art = surface.artwork;
+  const source = photoSource(surface);
+  applyVisualTransform(ctx, surface.photoTransform, left + width / 2, top + height / 2);
+  if (surface.photoShape === 'original') {
+    ctx.drawImage(art, source.x, source.y, source.width, source.height, -width / 2, -height / 2, width, height);
+  } else {
+    ctx.translate(-width / 2, -height / 2);
+    ctx.scale(width, height);
+    photoOutline(ctx, surface.photoShape);
+    ctx.clip();
+    const side = Math.min(source.width, source.height);
+    ctx.drawImage(art, source.x + (source.width - side) / 2, source.y + (source.height - side) / 2,
+      side, side, 0, 0, 1, 1);
+  }
+  ctx.restore();
+}
+
+function drawSticker(ctx, sticker) {
+  ctx.save();
+  applyVisualTransform(ctx, sticker.transform, sticker.x, sticker.y);
+  if (sticker.bitmap) {
+    const {bitmap, size} = sticker;
+    const scale = size / Math.max(bitmap.width, bitmap.height);
+    const width = bitmap.width * scale;
+    const height = bitmap.height * scale;
+    ctx.drawImage(bitmap, -width / 2, -height / 2, width, height);
+  } else {
+    ctx.font = `${sticker.size}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(sticker.emoji, 0, 0);
+  }
+  ctx.restore();
+}
+
+function drawTextLayer(ctx, layer) {
+  ctx.save();
+  const {left, top, width, height, lines, lineHeight} = textLayout(ctx, layer);
+  const inset = {left: 0, center: width / 2, right: width}[layer.alignment];
+  ctx.textAlign = layer.alignment;
+  ctx.fillStyle = layer.ink;
+  if (layer.fillMode === 'gradient') {
+    const angle = radians(layer.gradientAngle);
+    const x = Math.cos(angle);
+    const y = Math.sin(angle);
+    const half = (Math.abs(x) * width + Math.abs(y) * height) / 2;
+    const cx = left + width / 2;
+    const cy = top + height / 2;
+    const gradient = ctx.createLinearGradient(cx - x * half, cy - y * half, cx + x * half, cy + y * half);
+    gradient.addColorStop(0, layer.ink);
+    gradient.addColorStop(1, layer.gradientColor);
+    ctx.fillStyle = gradient;
+  }
+  ctx.strokeStyle = layer.outlineColor;
+  ctx.lineJoin = 'round';
+  if (layer.outlineWidth > 0) ctx.lineWidth = layer.outlineWidth * 2;
+  for (const [index, line] of lines.entries()) {
+    const x = left + inset;
+    const y = top + lineHeight * (index + .5);
+    ctx.save();
+    if (layer.shadowBlur > 0) {
+      ctx.shadowColor = layer.shadowColor;
+      ctx.shadowBlur = layer.shadowBlur;
+      ctx.shadowOffsetY = Math.max(2, layer.shadowBlur / 3);
+    }
+    if (layer.outlineWidth > 0) {
+      ctx.strokeText(line, x, y);
+      ctx.restore();
+      ctx.fillText(line, x, y);
+    } else {
+      ctx.fillText(line, x, y);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+  return left >= 0 && top >= 0 && left + width <= 900 && top + height <= 600;
+}
+
 function draw(ctx, surface, showSelection = false) {
   ctx.fillStyle = surface.background;
   ctx.fillRect(0, 0, 900, 600);
@@ -554,57 +668,11 @@ function draw(ctx, surface, showSelection = false) {
     else ctx.drawImage(backgroundImage, 0, 0, 900, 600);
   }
   ctx.textBaseline = 'middle';
-  const hasText = surface.blocks.some(layer => layer.caption.trim());
-  if (surface.artwork) {
-    const {left, top, width, height, clipBottom} = artworkLayout(surface);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(32, 32, 836, clipBottom - 32);
-    ctx.clip();
-    const art = surface.artwork;
-    const source = photoSource(surface);
-    applyVisualTransform(ctx, surface.photoTransform, left + width / 2, top + height / 2);
-    if (surface.photoShape === 'original') {
-      ctx.drawImage(art, source.x, source.y, source.width, source.height, -width / 2, -height / 2, width, height);
-    } else {
-      ctx.translate(-width / 2, -height / 2);
-      ctx.scale(width, height);
-      photoOutline(ctx, surface.photoShape);
-      ctx.clip();
-      const side = Math.min(source.width, source.height);
-      ctx.drawImage(art, source.x + (source.width - side) / 2, source.y + (source.height - side) / 2,
-        side, side, 0, 0, 1, 1);
-    }
-    ctx.restore();
-  }
-
   let fits = true;
-  surface.blocks.forEach(layer => {
-    if (!layer.caption.trim()) return;
-    const bounds = textLayout(ctx, layer);
-    const {left, top, width, height, lines, lineHeight} = bounds;
-    const inset = {left: 0, center: width / 2, right: width}[layer.alignment];
-    ctx.textAlign = layer.alignment;
-    ctx.fillStyle = layer.ink;
-    lines.forEach((line, i) => ctx.fillText(line, left + inset, top + lineHeight * (i + 0.5)));
-    const visible = left >= 0 && top >= 0 && left + width <= 900 && top + height <= 600;
-    fits = fits && visible;
-  });
-  for (const sticker of surface.stickers) {
-    ctx.save();
-    applyVisualTransform(ctx, sticker.transform, sticker.x, sticker.y);
-    if (sticker.bitmap) {
-      const {bitmap, size} = sticker;
-      const scale = size / Math.max(bitmap.width, bitmap.height);
-      const width = bitmap.width * scale;
-      const height = bitmap.height * scale;
-      ctx.drawImage(bitmap, -width / 2, -height / 2, width, height);
-    } else {
-      ctx.font = `${sticker.size}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillText(sticker.emoji, 0, 0);
-    }
-    ctx.restore();
+  for (const layer of orderedLayers(surface)) {
+    if (layer === 'image') drawPhoto(ctx, surface);
+    else if (isSticker(layer)) drawSticker(ctx, layer);
+    else if (layer.caption.trim()) fits = drawTextLayer(ctx, layer) && fits;
   }
   if (showSelection) {
     const target = selectedTarget(surface);
@@ -677,8 +745,74 @@ function syncVisualControls() {
   }
 }
 
+const layerKey = layer => layer === 'image' ? 'image' : layer?.id;
+function orderedLayers(surface) {
+  const available = new Map([...surface.blocks, ...surface.stickers].map(layer => [layer.id, layer]));
+  if (surface.artwork) available.set('image', 'image');
+  const existing = (surface.layerOrder ?? []).filter(key => available.has(key));
+  const missing = [...available.keys()].filter(key => !existing.includes(key));
+  if (missing.includes('image')) {
+    existing.unshift('image');
+    missing.splice(missing.indexOf('image'), 1);
+  }
+  return [...existing, ...missing].map(key => available.get(key));
+}
+
+function syncLayers() {
+  const surface = page();
+  const layers = orderedLayers(surface);
+  surface.layerOrder = layers.map(layerKey);
+  const selected = layerKey(selectedTarget(surface));
+  const entries = layers.map(layer => {
+    if (layer === 'image') return ['image', 'Фото'];
+    if (isSticker(layer)) return [layer.id, `Стикер ${surface.stickers.indexOf(layer) + 1} ${layer.emoji ?? ''}`.trim()];
+    return [layer.id, layer.caption.trim().replace(/\s+/g, ' ').slice(0, 40) || `Текст ${surface.blocks.indexOf(layer) + 1}`];
+  }).reverse();
+  if (layerList.options.length !== entries.length || entries.some(([key, label], index) =>
+    layerList.options[index].value !== key || layerList.options[index].text !== label)) {
+    layerList.replaceChildren(...entries.map(([key, label]) => new Option(label, key)));
+  }
+  layerList.value = selected ?? '';
+  const position = surface.layerOrder.indexOf(selected);
+  layerUp.disabled = position < 0 || position >= layers.length - 1;
+  layerDown.disabled = position < 1;
+  layerEdit.disabled = position < 0;
+}
+
+layerList.addEventListener('change', () => {
+  const surface = page();
+  const layer = orderedLayers(surface).find(item => layerKey(item) === layerList.value);
+  if (!layer) return;
+  surface.selectedImage = layer === 'image';
+  surface.selectedSticker = surface.stickers.indexOf(layer);
+  if (!visualTarget(layer)) surface.selected = surface.blocks.indexOf(layer);
+  syncText();
+});
+
+for (const [button, step] of [[layerUp, 1], [layerDown, -1]]) {
+  button.addEventListener('click', () => {
+    if (uploading) return;
+    const order = page().layerOrder;
+    const from = order.indexOf(layerList.value);
+    const to = from + step;
+    if (from < 0 || to < 0 || to >= order.length) return;
+    [order[from], order[to]] = [order[to], order[from]];
+    refresh();
+  });
+}
+
+layerEdit.addEventListener('click', () => {
+  const layer = selectedTarget(page());
+  if (!layer) return;
+  openTool(layer === 'image' ? 'toolImage' : isSticker(layer) ? 'toolStickers' : 'toolText');
+  const settings = isSticker(layer) ? document.querySelector('[data-transform="sticker"]')
+    : layer === 'image' ? imageControls : caption;
+  settings.scrollIntoView({block: 'nearest'});
+});
+
 function refresh() {
   syncVisualControls();
+  syncLayers();
   removeSticker.hidden = !isSticker(selectedTarget(page()));
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveDraft, 350);
@@ -703,7 +837,7 @@ function syncText() {
     return new Option(label || `Текст ${index + 1}`, index);
   }));
   if (current) textBlock.value = page().selected;
-  for (const control of [caption, ink, size, style, font, alignment]) {
+  for (const control of textControls) {
     control.disabled = !current;
     control.value = current?.[control.id] ?? control.defaultValue ?? '';
   }
@@ -746,7 +880,7 @@ duplicatePage.addEventListener('click', () => {
   if (uploading || pages.length >= MAX_PAGES) return;
   const source = page();
   const copy = {...source, blocks: source.blocks.map(layer => ({...layer})),
-    photoTransform: {...source.photoTransform}, crop: {...source.crop},
+    photoTransform: {...source.photoTransform}, crop: {...source.crop}, layerOrder: [...source.layerOrder],
     stickers: source.stickers.map(sticker => ({...sticker, transform: {...sticker.transform}})), deletedText: undefined};
   pages.splice(pageIndex + 1, 0, copy);
   goTo(pageIndex + 1);
@@ -820,11 +954,11 @@ for (const control of [background, photoShape, zoom, offsetX, offsetY]) {
     refresh();
   });
 }
-for (const control of [caption, ink, size, style, font, alignment]) {
+for (const control of textControls) {
   control.addEventListener('input', () => {
     if (!block()) return;
     const layer = block();
-    layer[control.id] = control === size ? Number(control.value) : control.value;
+    layer[control.id] = control.type === 'range' ? Number(control.value) : control.value;
     page().selectedSticker = -1;
     page().selectedImage = false;
     refresh();
@@ -914,7 +1048,7 @@ function addSticker(sticker, current = page()) {
     return;
   }
   const offset = (current.stickers.length % 6) * 15;
-  current.stickers.push({kind: 'sticker', transform: defaultTransform(), size: 112, x: 450 + offset, y: 300 + offset, ...sticker});
+  current.stickers.push({id: crypto.randomUUID(), kind: 'sticker', transform: defaultTransform(), size: 112, x: 450 + offset, y: 300 + offset, ...sticker});
   current.selectedSticker = current.stickers.length - 1;
   current.selectedImage = false;
   refresh();
@@ -1070,10 +1204,10 @@ card.addEventListener('pointerdown', event => {
       }
     }
     if (!target) {
-      target = page().stickers.findLast(sticker => contains(targetBounds(sticker), position, 10));
-      target ??= page().blocks.findLast(layer =>
-        layer.caption.trim() && contains(targetBounds(layer), position, 18));
-      if (!target && page().artwork && contains(targetBounds('image'), position)) target = 'image';
+      target = orderedLayers(page()).findLast(layer => {
+        if (!visualTarget(layer) && !layer.caption.trim()) return false;
+        return contains(targetBounds(layer), position, layer === 'image' ? 0 : isSticker(layer) ? 10 : 18);
+      });
       mode = target ? 'direct' : 'swipe';
     }
     gesture = {target, mode};
@@ -1164,7 +1298,7 @@ preview.addEventListener('click', async () => {
     exportCanvas.height = 600;
     const exportContext = exportCanvas.getContext('2d');
     const snapshot = pages.map(surface => ({...surface, blocks: surface.blocks.map(block => ({...block})),
-      photoTransform: {...surface.photoTransform}, crop: {...surface.crop},
+      photoTransform: {...surface.photoTransform}, crop: {...surface.crop}, layerOrder: [...surface.layerOrder],
       stickers: surface.stickers.map(sticker => ({...sticker, transform: {...sticker.transform}}))}));
     const surfaceColor = surface.value;
     const selectedFonts = new Set(snapshot.flatMap(page =>
