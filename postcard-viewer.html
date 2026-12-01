@@ -16,8 +16,9 @@ h1 { margin: 0; font-size: 22px; }
 #status { margin: auto; text-align: center; }
 #pages { position: relative; width: 100%; aspect-ratio: 3; margin: auto 0; perspective: 1050px; touch-action: pan-y; user-select: none; }
 #pages:empty { display: none; }
+.book { position: absolute; inset: 0; transform-style: preserve-3d; }
 .sheet, .leaf, .face { position: absolute; width: 50%; height: 100%; }
-.sheet { top: 0; box-shadow: 0 8px 20px #30132945; }
+.sheet { top: 0; background: #fffaf4; box-shadow: 0 8px 20px #30132945; }
 .left { left: 0; border-radius: 7px 0 0 7px; }
 .right { left: 50%; border-radius: 0 7px 7px 0; }
 .cover { left: 25%; border-radius: 7px; }
@@ -87,7 +88,7 @@ function lastSpread() {
 function renderSpread() {
   const sheets = spread === 0
     ? [sheet(0, 'sheet cover')]
-    : [sheet(spread * 2 - 1, 'sheet left'), sheet(spread * 2, 'sheet right')];
+    : [sheet(spread * 2 - 1, 'sheet left'), paperSheet(spread * 2, 'sheet right')];
   ui.pages.replaceChildren(...sheets.filter(Boolean));
   ui.count.textContent = (spread + 1) + ' / ' + (lastSpread() + 1);
   ui.previous.disabled = spread === 0;
@@ -106,24 +107,33 @@ function step(direction) {
   const forward = direction > 0;
   const from = forward ? spread * 2 : spread * 2 - 1;
   const to = forward ? target * 2 - 1 : target * 2;
+  const book = document.createElement('div');
+  book.className = 'book';
   const leaf = document.createElement('div');
   leaf.className = 'leaf';
-  leaf.style.left = spread === 0 ? '25%' : (forward ? '50%' : '0');
+  leaf.style.left = forward ? '50%' : '0';
   leaf.style.transformOrigin = forward ? 'left center' : 'right center';
-  leaf.append(sheet(from, 'face') || blankFace(), sheet(to, 'face') || blankFace());
+  leaf.append(paperSheet(from, 'face'), paperSheet(to, 'face'));
 
-  const under = forward ? sheet(target * 2, 'sheet right') : sheet(target * 2 - 1, 'sheet left');
-  const other = spread === 0 ? null : sheet(forward ? spread * 2 - 1 : spread * 2, forward ? 'sheet left' : 'sheet right');
-  ui.pages.replaceChildren(...[other, under, leaf].filter(Boolean));
-  const shift = spread === 0 ? '50%' : target === 0 ? '-50%' : '0';
-  const animation = leaf.animate(
-    [{transform: 'translateX(0) rotateY(0deg)'}, {
-      transform: 'translateX(' + shift + ') rotateY(' + (forward ? -180 : 180) + 'deg)',
-    }],
-    {duration: 670, easing: 'cubic-bezier(.32,.04,.22,1)', fill: 'forwards'},
-  );
+  // The stationary pages and the rotating leaf use the same spine.
+  const left = forward ? spread * 2 - 1 : target * 2 - 1;
+  const right = forward ? target * 2 : spread * 2;
+  if (left >= 0) book.append(paperSheet(left, 'sheet left'));
+  book.append(paperSheet(right, 'sheet right'), leaf);
+  ui.pages.replaceChildren(book);
+
+  const timing = {duration: 670, easing: 'cubic-bezier(.32,.04,.22,1)', fill: 'both'};
+  const slide = book.animate([
+    {transform: spread === 0 ? 'translateX(-25%)' : 'translateX(0)'},
+    {transform: target === 0 ? 'translateX(-25%)' : 'translateX(0)'},
+  ], timing);
+  const rotate = leaf.animate([
+    {transform: 'rotateY(0deg)'},
+    {transform: forward ? 'rotateY(-180deg)' : 'rotateY(180deg)'},
+  ], timing);
+  const animation = {cancel() { slide.cancel(); rotate.cancel(); }};
   turning = animation;
-  animation.finished.then(() => {
+  Promise.all([slide.finished, rotate.finished]).then(() => {
     if (turning !== animation) return;
     turning = undefined;
     spread = target;
@@ -131,10 +141,10 @@ function step(direction) {
   }).catch(() => {});
 }
 
-function blankFace() {
-  const face = document.createElement('div');
-  face.className = 'face';
-  return face;
+function paperSheet(index, className) {
+  const page = sheet(index, className) || document.createElement('div');
+  page.className = className;
+  return page;
 }
 
 function request(page) {
