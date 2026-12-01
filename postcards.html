@@ -348,12 +348,33 @@ function drawSelection(ctx, target) {
   drawHandle(ctx, handles.scale, handles.radius, true);
 }
 
+function drawCatsTemplate(ctx, image) {
+  const width = image.naturalWidth;
+  const height = image.naturalHeight;
+  const sourceX = [0, width * .43, width * .64, width];
+  const sourceY = [0, height * .32, height * .67, height];
+  // Expand the empty paper between decorations, with one scale for both axes at each corner.
+  const scale = 460 / height;
+  const targetX = [0, sourceX[1] * scale, 900 - (width - sourceX[2]) * scale, 900];
+  const targetY = [0, sourceY[1] * scale, 600 - (height - sourceY[2]) * scale, 600];
+
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 3; col++) {
+      ctx.drawImage(image,
+        sourceX[col], sourceY[row], sourceX[col + 1] - sourceX[col], sourceY[row + 1] - sourceY[row],
+        targetX[col], targetY[row], targetX[col + 1] - targetX[col], targetY[row + 1] - targetY[row],
+      );
+    }
+  }
+}
+
 function draw(ctx, surface, showSelection = false) {
   ctx.fillStyle = surface.background;
   ctx.fillRect(0, 0, 900, 600);
   const backgroundImage = templateImages.get(surface.template)?.image;
   if (backgroundImage?.naturalWidth) {
-    ctx.drawImage(backgroundImage, 0, 0, 900, 600);
+    if (surface.template === 'cats') drawCatsTemplate(ctx, backgroundImage);
+    else ctx.drawImage(backgroundImage, 0, 0, 900, 600);
   }
   ctx.textBaseline = 'middle';
   const hasText = surface.blocks.some(layer => layer.caption.trim());
