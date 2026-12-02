@@ -503,7 +503,7 @@ async def register_moodly_user(telegram_id: int, username: str | None):
     async with db_pool.acquire() as connection:
         new_ref_code = secrets.token_urlsafe(9)
 
-        return await connection.fetchrow(
+        result = await connection.fetchrow(
             """
             INSERT INTO users (telegram_id, username, ref_code)
             VALUES ($1, $2, $3)
@@ -517,6 +517,18 @@ async def register_moodly_user(telegram_id: int, username: str | None):
             username,
             new_ref_code
         )
+
+    if result["is_new"]:
+        account = f"@{username}" if username else "без username"
+        try:
+            await asyncio.wait_for(
+                bot.send_message(ADMIN_ID, f"👤 Новый пользователь Moodly\n\n{account}\nTelegram ID: {telegram_id}"),
+                timeout=5,
+            )
+        except (TelegramAPIError, TimeoutError):
+            logging.warning("Не удалось уведомить владельца о новом пользователе Moodly", exc_info=True)
+
+    return result
 
 
 @dp.message(CommandStart())
