@@ -47,7 +47,7 @@ from aiogram.webhook.aiohttp_server import (
 )
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
-from adsgram_rewards import MoodlyAccessLogger, Rewards, ads_allowed
+from adsgram_rewards import MoodlyAccessLogger, Rewards
 
 load_dotenv()
 ADMIN_ID = 5079879936
@@ -678,12 +678,12 @@ def postcard_app_user(init_data: str) -> int:
 rewards = Rewards(pool=lambda: db_pool, authenticate=postcard_app_user, bot_username=lambda: bot_username)
 
 
-def ad_reward_button(user_id: int):
+def ad_reward_button():
     app_url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
-    if not app_url or not ads_allowed(user_id):
+    if not app_url:
         return None
     return InlineKeyboardButton(
-        text="🎁 Получить открытку бесплатно",
+        text="🎁 Бонус за рекламу",
         web_app=WebAppInfo(url=f"{app_url}/postcards/rewards?from=bot"),
     )
 
@@ -692,13 +692,13 @@ async def insufficient_postcards(callback: CallbackQuery, *, sharing=False):
     message = "В кошельке нет открыток. Предпросмотр сохранён."
     if not sharing:
         message += " После пополнения нажми «Отправить» снова."
-    free = ad_reward_button(callback.from_user.id)
+    free = ad_reward_button()
     if not free or not isinstance(callback.message, Message) or callback.message.chat.type != "private":
         await callback.answer(message, show_alert=True)
         return
     await callback.answer()
     await callback.message.answer(
-        message + "\nМожно посмотреть рекламу или купить открытки за Telegram Stars.",
+        message + "\nМожно проверить доступность рекламного бонуса или купить открытки за Telegram Stars.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [free],
             [InlineKeyboardButton(text="⭐ Купить открытки", callback_data="postcard_payment_wallet")],
@@ -2084,7 +2084,7 @@ async def wallet_page(user_id: int, page: int, *, private: bool = False):
         for key, product in STAR_PRODUCTS.items() if key == "postcard"
         for quantity, price in product["prices"].items()
     ]
-    free = ad_reward_button(user_id) if private else None
+    free = ad_reward_button() if private else None
     if free:
         package_buttons.insert(0, [free])
     package_buttons.append([InlineKeyboardButton(
