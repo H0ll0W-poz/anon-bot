@@ -14,7 +14,7 @@ from aiohttp import web
 from aiohttp.web_log import AccessLogger
 
 
-BLOCK_ID = "64680"
+DEFAULT_BLOCK_ID = "64680"
 VIEWS_PER_POSTCARD = 3
 VIEWS_PER_DAY = 6
 VIEW_TIMEOUT = timedelta(seconds=90)
@@ -30,8 +30,13 @@ LATEST = """
 """
 
 
+def configured_block_id():
+    block_id = os.getenv("ADSGRAM_BLOCK_ID", DEFAULT_BLOCK_ID)
+    return block_id if ID_PATTERN.fullmatch(block_id) else None
+
+
 def configured_secret():
-    if os.getenv("ADSGRAM_ENABLED") != "true":
+    if os.getenv("ADSGRAM_ENABLED") != "true" or not configured_block_id():
         return None
     secret = os.getenv("ADSGRAM_CALLBACK_SECRET", "")
     return secret if SECRET_PATTERN.fullmatch(secret) else None
@@ -102,7 +107,7 @@ class Rewards:
         retry_after = int(max(0, (latest["next_attempt_at"] - now).total_seconds() + .999)) if latest else 0
         return {
             "enabled": True,
-            "block_id": BLOCK_ID,
+            "block_id": configured_block_id(),
             "views_today": views,
             "views_per_postcard": VIEWS_PER_POSTCARD,
             "views_limit": VIEWS_PER_DAY,

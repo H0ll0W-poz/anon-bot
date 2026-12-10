@@ -547,6 +547,12 @@ async def start_handler(
 
     result = await register_moodly_user(user.id, user.username)
 
+    if start_payload == "make_card" and message.chat.type == "private":
+        if result["is_new"]:
+            await message.answer("💜 Добро пожаловать в Moodly! Правила — /terms · Конфиденциальность — /privacy.", reply_markup=main_menu)
+        await open_postcard_editor(message, state, recipient_id=None)
+        return
+
     if result["is_new"]:
         await message.answer(
             "💜 Добро пожаловать в Moodly!\n\n"
@@ -644,7 +650,7 @@ async def open_postcard_editor(message: Message, state: FSMContext, recipient_id
     await state.set_data({"recipient_id": recipient_id, "postcard_draft": draft})
     app_url = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
     await message.answer(
-        "💌 Открой редактор. Отправка стоит 1 открытку из кошелька.",
+        "💌 Создание и предпросмотр бесплатны. Отправка стоит 1 открытку из кошелька.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(
                 text="Открыть редактор открыток",
@@ -861,11 +867,20 @@ async def postcard_sticker_image(request: web.Request):
 
 
 async def postcard_editor(request: web.Request):
-    # Direct Mini App links start without a bot-issued draft. Offer a safe
-    # landing instead of presenting an editor that cannot submit a preview.
-    if not request.query.get("draft"):
-        return await rewards.page(request)
-    return web.FileResponse(Path(__file__).with_name("postcards.html"))
+    if request.query.get("draft"):
+        return web.FileResponse(Path(__file__).with_name("postcards.html"))
+
+    username = bot_username or ""
+    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", username):
+        return web.Response(
+            status=503, text="Moodly запускается. Открой ссылку ещё раз через несколько секунд.",
+            headers={"Cache-Control": "no-store", "Retry-After": "3"},
+        )
+    page = Path(__file__).with_name("moodly-welcome.html").read_text(encoding="utf-8")
+    return web.Response(
+        text=page.replace("{{CREATE_CARD_URL}}", f"https://t.me/{username}?start=make_card"),
+        content_type="text/html", headers={"Cache-Control": "no-store"},
+    )
 
 
 def postcard_surface_color(value: str) -> str:

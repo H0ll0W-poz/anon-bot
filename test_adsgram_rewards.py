@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from contextlib import asynccontextmanager
@@ -74,6 +75,16 @@ class RewardsTest(unittest.IsolatedAsyncioTestCase):
         if match.http_exception is not None:
             return match.http_exception
         return await match.handler(request)
+
+    async def test_replacement_block_id_is_exposed_only_to_an_allowed_user(self):
+        with patch.dict(os.environ, {"ADSGRAM_BLOCK_ID": "73111"}):
+            allowed = await self.call("GET", "/postcards/rewards/state", 17)
+            disallowed = await self.call("GET", "/postcards/rewards/state", 18)
+            self.assertEqual(json.loads(allowed.text)["block_id"], "73111")
+            self.assertNotIn("block_id", json.loads(disallowed.text))
+        with patch.dict(os.environ, {"ADSGRAM_BLOCK_ID": "int-73111"}):
+            response = await self.call("GET", "/postcards/rewards/state", 17)
+            self.assertFalse(json.loads(response.text)["enabled"])
 
     async def start(self, user=17):
         return await self.call("POST", "/postcards/rewards/start", user)
