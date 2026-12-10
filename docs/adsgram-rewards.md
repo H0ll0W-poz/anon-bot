@@ -1,10 +1,10 @@
 # Moodly AdsGram rewards
 
-One rewarded block, ID `64680`, serves both the wallet and the zero-balance postcard sending prompt. It is an optional bonus, not an interstitial. The preview, paid purchases and received cards do not load the AdsGram SDK. AdsGram is loaded in the dedicated rewards page only after the user presses the watch button.
+One rewarded block (set `ADSGRAM_BLOCK_ID` for a replacement; legacy default `64680`) serves both the wallet and the zero-balance postcard sending prompt. It is an optional bonus, not an interstitial. The preview, paid purchases and received cards do not load the AdsGram SDK. AdsGram is loaded in the dedicated rewards page only after the user presses the watch button.
 
 ## Deploy and test
 
-1. Deploy the application with `ADSGRAM_ENABLED` unset or `false`. `/postcards` without a draft and `/postcards/rewards` have a public landing page; no revenue-generating action is active. Continue opening the editor from the bot for a draft.
+1. Deploy the application with `ADSGRAM_ENABLED` unset or `false`. `/postcards` without a draft and `/postcards/rewards` are separate public entry and reward pages; no revenue-generating action is active. The direct Mini App link opens the normal Moodly landing. Follow “Создать открытку в Telegram” to open the chat and get a draft, without choosing a recipient or paying for the preview.
 2. As the database owner used by the bot, review and apply the additive SQL in `db/adsgram_rewards.sql`. It creates a separate non-exposed schema and changes no existing table. Leave it unapplied if you deploy only to inspect the landing page.
 3. Generate 32 random bytes, encode them as 64 hex characters, and set `ADSGRAM_CALLBACK_SECRET` in Render. Set `ADSGRAM_TEST_USER_IDS` to a comma-separated list of registered test Telegram account IDs. Turn on `ADSGRAM_ENABLED=true` only after migration. Keep `ADSGRAM_ALLOW_UNCORRELATED_PUBLIC` unset.
 4. Save this Reward URL in the **publisher** AdsGram dashboard with the actual base URL and secret, replacing the example placeholder but leaving `[userId]` literal: `https://<render-host>/adsgram/reward/<64-hex-secret>?userid=[userId]`. Never paste the configured callback into chat, repo, or general logs. HTTP access logging in the application omits reward callback paths; ensure any proxy logs are not exported or publicly exposed.

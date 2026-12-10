@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Moodly · Создай открытку</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif;color:var(--tg-theme-text-color,#442d49);background:var(--tg-theme-bg-color,#fff5fb)}
+*{box-sizing:border-box}body{margin:0}main{max-width:32rem;margin:auto;padding:clamp(1.6rem,8vw,4rem) 1.25rem}h1{font-size:clamp(2rem,9vw,3.4rem);line-height:1.05;margin:.45rem 0 1rem;letter-spacing:-.045em}p{margin:.65rem 0 1rem}
+.brand{font-weight:750;letter-spacing:.07em}.cta{display:inline-flex;align-items:center;min-height:48px;margin:.4rem 0 .1rem;padding:.7rem 1.1rem;border-radius:12px;background:#854377;color:#fff;font-weight:700;text-decoration:none}.cta:focus-visible{outline:3px solid #bb72ae;outline-offset:4px}.hint{font-size:.9rem}.bonus{margin-top:2rem;padding:1rem 1.15rem;border:1px solid #b980b36b;border-radius:14px}.bonus h2{font-size:1.05rem;margin:0}.bonus p{margin:.35rem 0 0;font-size:.94rem}
+@media(prefers-color-scheme:dark){:root{color:var(--tg-theme-text-color,#f6dfef);background:var(--tg-theme-bg-color,#22192a)}}
+</style>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<main>
+<div class="brand">💌 Moodly</div>
+<h1>Сделай открытку для близких</h1>
+<p>Выбери шаблон, добавь свои фото и текст. Создание открытки и предпросмотр бесплатны.</p>
+<a class="cta" id="make-card" href="{{CREATE_CARD_URL}}">Создать открытку в Telegram</a>
+<p class="hint">Откроется чат с Moodly. Если видишь кнопку «Запустить», нажми её, чтобы получить доступ к редактору.</p>
+<section class="bonus" aria-labelledby="bonus-title">
+<h2 id="bonus-title">Бонус за рекламу</h2>
+<p>Когда бонус станет доступен, рекламу можно будет посмотреть по желанию в кошельке или при отправке с пустым балансом. Редактор и предпросмотр работают без рекламы.</p>
+</section>
+</main>
+<script>
+const moodlyApp = window.Telegram?.WebApp;
+moodlyApp?.ready?.();
+if (moodlyApp?.initData && moodlyApp.openTelegramLink) {
+  const create = document.getElementById('make-card');
+  create.addEventListener('click', event => {
+    try {
+      moodlyApp.openTelegramLink(create.href);
+      event.preventDefault();
+    } catch (_) {
+      // Keep the standard Telegram link if the Mini App client cannot open it.
+    }
+  });
+}
+</script>
+</body>
+</html>
