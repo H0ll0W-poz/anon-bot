@@ -22,10 +22,11 @@ a{background:transparent;text-decoration:none}a:focus-visible,button:focus-visib
 <h1>💌 Moodly</h1>
 <p>Создавай открытки и отправляй их друзьям.</p>
 <article>
-<h2>Бесплатные открытки</h2>
+<h2>Бонус за рекламу</h2>
+<p>Три подтверждённых просмотра дают одну открытку. Максимум две открытки в сутки. Смотреть рекламу необязательно.</p>
 <p id="progress" hidden></p>
-<p id="status" role="status" aria-live="polite">Проверяем доступность…</p>
-<button id="watch" type="button" disabled hidden>Смотреть рекламу</button>
+<p id="status" role="status" aria-live="polite">Открой этот экран в Telegram, чтобы проверить доступность показов.</p>
+<button id="watch" type="button" disabled aria-describedby="status">Смотреть рекламу</button>
 </article>
 <a id="chat" href="{{BOT_CHAT_URL}}" hidden>Открыть чат с Moodly</a>
 <button id="return" type="button" hidden>Вернуться в чат</button>
@@ -70,7 +71,6 @@ async function request(path, method = 'GET') {
 function draw(next, message) {
   state = next;
   progress.hidden = !next.enabled;
-  watch.hidden = !next.enabled;
   const limit = next.views_today >= next.views_limit;
   watch.disabled = busy || !next.enabled || limit || Boolean(next.retry_after);
   if (!next.enabled) {
@@ -78,7 +78,7 @@ function draw(next, message) {
       ? 'Сначала напиши /start в чате с Moodly.'
       : next.reason === 'telegram'
         ? 'Открой Moodly в Telegram.'
-        : 'Бесплатные открытки пока недоступны.';
+        : 'Показы пока доступны только в тестовом режиме. Редактор открыток работает без рекламы.';
     return;
   }
   progress.textContent = 'Просмотров сегодня: ' + next.views_today + ' из ' + next.views_limit

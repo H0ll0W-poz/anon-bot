@@ -20,6 +20,17 @@ class MoodlyEntryTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Создать открытку в Telegram', result.text)
         self.assertNotIn('sad.adsgram.ai', result.text)
         self.assertNotIn('/postcards/rewards/state', result.text)
+        self.assertIn('href="/postcards/rewards"', result.text)
+
+    async def test_reward_screen_and_bot_button_are_visible_when_ads_are_off(self):
+        with patch.object(moodly, "bot_username", "moodly_test_bot"), patch.dict(
+            os.environ, {"RENDER_EXTERNAL_URL": "https://moodly.example", "ADSGRAM_ENABLED": "false"}
+        ):
+            button = moodly.ad_reward_button()
+            page = await moodly.rewards.page(make_mocked_request("GET", "/postcards/rewards"))
+        self.assertEqual(button.web_app.url, "https://moodly.example/postcards/rewards?from=bot")
+        self.assertIn('id="watch" type="button" disabled aria-describedby="status"', page.text)
+        self.assertNotIn('watch.hidden', page.text)
 
     async def test_existing_draft_still_opens_editor(self):
         result = await moodly.postcard_editor(make_mocked_request("GET", "/postcards?draft=existing"))
