@@ -51,6 +51,7 @@ from aiogram.fsm.context import FSMContext
 load_dotenv()
 ADMIN_ID = 5079879936
 STAR_PRODUCTS = {
+    # Historical paid invoices only; never offered for new purchases.
     "alias": {
         "prices": {1: 5, 5: 20, 10: 30},
         "title": "Сообщения с псевдонимом",
@@ -140,6 +141,7 @@ async def back_to_main_menu(
     )
 
 
+# Compatibility for old Telegram keyboards; no legacy feature is executed.
 @dp.message(F.text.in_({
     "✉️ Отправить сообщение", "✉️ Написать анонимно", "💬 Мои диалоги",
     "🎭 С псевдонимом", "🔎 Написать по username",
@@ -416,7 +418,7 @@ async def show_payment_support_history(message: Message):
 
     history = "\n\n".join(
         f"{purchase['created_at']:%d.%m.%Y} · Начислено: {purchase['amount']}\n"
-        f"{purchase['description'] or 'Покупка сообщений с псевдонимом'}\n"
+        f"{purchase['description'] or 'Покупка Telegram Stars'}\n"
         f"ID платежа: {purchase['payment_id'] or 'нет данных'}"
         for purchase in purchases
     )
@@ -501,21 +503,17 @@ async def claim_owner_credits(message: Message):
 
 async def register_moodly_user(telegram_id: int, username: str | None):
     async with db_pool.acquire() as connection:
-        new_ref_code = secrets.token_urlsafe(9)
-
         result = await connection.fetchrow(
             """
-            INSERT INTO users (telegram_id, username, ref_code)
-            VALUES ($1, $2, $3)
+            INSERT INTO users (telegram_id, username)
+            VALUES ($1, $2)
             ON CONFLICT (telegram_id)
             DO UPDATE SET
-                username = EXCLUDED.username,
-                ref_code = COALESCE(users.ref_code, EXCLUDED.ref_code)
-            RETURNING (xmax = 0) AS is_new, ref_code
+                username = EXCLUDED.username
+            RETURNING (xmax = 0) AS is_new
             """,
             telegram_id,
-            username,
-            new_ref_code
+            username
         )
 
     if result["is_new"]:
@@ -538,12 +536,12 @@ async def start_handler(
     state: FSMContext
 ):
     user = message.from_user
-    ref_code = command.args
+    start_payload = command.args
 
     await state.clear()
 
-    if ref_code and ref_code.startswith("card_") and len(ref_code) == 37:
-        await open_shared_postcard(message, ref_code.removeprefix("card_"))
+    if start_payload and start_payload.startswith("card_") and len(start_payload) == 37:
+        await open_shared_postcard(message, start_payload.removeprefix("card_"))
         return
 
     result = await register_moodly_user(user.id, user.username)
@@ -2078,14 +2076,8 @@ async def main():
                 telegram_id BIGINT UNIQUE NOT NULL,
                 username TEXT,
                 registered_at TIMESTAMPTZ DEFAULT NOW(),
-                is_active BOOLEAN DEFAULT TRUE,
-                ref_code TEXT UNIQUE
+                is_active BOOLEAN DEFAULT TRUE
             )
-        """)
-
-        await connection.execute("""
-            ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS ref_code TEXT UNIQUE
         """)
 
         await connection.execute("""
@@ -2096,12 +2088,6 @@ async def main():
         await connection.execute("""
             ALTER TABLE users
             ADD COLUMN IF NOT EXISTS postcards_balance INTEGER NOT NULL DEFAULT 0
-        """)
-
-        await connection.execute("""
-            ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS alias_referral_rewarded BOOLEAN NOT NULL DEFAULT FALSE,
-            ADD COLUMN IF NOT EXISTS alias_referral_pending BOOLEAN NOT NULL DEFAULT FALSE
         """)
 
         await connection.execute("""
