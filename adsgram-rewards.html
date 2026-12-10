@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Moodly · Бесплатные открытки</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif;color:var(--tg-theme-text-color,#352840);background:var(--tg-theme-bg-color,#fbf3fa)}
+*{box-sizing:border-box}main{max-width:29rem;margin:0 auto;padding:2rem 1.15rem}h1{font-size:1.75rem;line-height:1.2}
+article{border:1px solid #ba81ac5c;border-radius:1rem;padding:1.15rem}
+button,a{display:inline-block;min-height:44px;padding:.65rem .85rem;margin:.5rem .3rem .1rem 0;border:1px solid #815b7d;border-radius:.65rem;color:inherit;font:inherit}
+button{color:#fff;background:#754a73;cursor:pointer}button:disabled{opacity:.55;cursor:default}
+a{background:transparent;text-decoration:none}a:focus-visible,button:focus-visible{outline:2px solid #d88bbb;outline-offset:3px}
+@media(prefers-color-scheme:dark){:root{color:var(--tg-theme-text-color,#f6dfef);background:var(--tg-theme-bg-color,#211a28)}}
+[hidden]{display:none!important}
+</style>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<main data-chat-url="{{BOT_CHAT_URL}}">
+<h1>💌 Moodly</h1>
+<p>Создавай открытки и отправляй их друзьям.</p>
+<article>
+<h2>Бесплатные открытки</h2>
+<p id="progress" hidden></p>
+<p id="status" role="status" aria-live="polite">Проверяем доступность…</p>
+<button id="watch" type="button" disabled hidden>Смотреть рекламу</button>
+</article>
+<a id="chat" href="{{BOT_CHAT_URL}}" hidden>Открыть чат с Moodly</a>
+<button id="return" type="button" hidden>Вернуться в чат</button>
+</main>
+<script>
+'use strict';
+const app = window.Telegram?.WebApp;
+const chat = document.getElementById('chat');
+const back = document.getElementById('return');
+const progress = document.getElementById('progress');
+const status = document.getElementById('status');
+const watch = document.getElementById('watch');
+const chatUrl = document.querySelector('main').dataset.chatUrl;
+const endpoint = '/postcards/rewards';
+const fromBot = new URLSearchParams(location.search).get('from') === 'bot';
+let state, busy = false, sdk, controller, tick, pending;
+app?.ready?.();
+if (app?.initData && fromBot) {
+  back.hidden = false;
+  back.addEventListener('click', () => app.close());
+} else if (chatUrl) {
+  chat.hidden = false;
+  if (app?.initData) chat.addEventListener('click', event => {
+    if (!app.openTelegramLink) return;
+    event.preventDefault();
+    app.openTelegramLink(chatUrl);
+  });
+}
+
+async function request(path, method = 'GET') {
+  const response = await fetch(endpoint + path, {
+    method, cache:'no-store', credentials:'same-origin',
+    headers:{'X-Telegram-Init-Data':app.initData},
+  });
+  const result = await response.json();
+  if (!response.ok && response.status !== 409) {
+    throw new Error('Не удалось связаться с Moodly. Попробуй чуть позже.');
+  }
+  return {result, statusCode:response.status};
+}
+
+function draw(next, message) {
+  state = next;
+  progress.hidden = !next.enabled;
+  watch.hidden = !next.enabled;
+  const limit = next.views_today >= next.views_limit;
+  watch.disabled = busy || !next.enabled || limit || Boolean(next.retry_after);
+  if (!next.enabled) {
+    status.textContent = next.reason === 'wallet'
+      ? 'Сначала напиши /start в чате с Moodly.'
+      : next.reason === 'telegram'
+        ? 'Открой Moodly в Telegram.'
+        : 'Бесплатные открытки пока недоступны.';
+    return;
+  }
+  progress.textContent = 'Просмотров сегодня: ' + next.views_today + ' из ' + next.views_limit
+    + ' · Получено открыток: ' + next.postcards_today + ' из ' + next.views_limit / next.views_per_postcard
+    + ' · Баланс: ' + next.postcards_balance + ' 💌';
+  status.textContent = message || (limit ? 'Лимит на сегодня исчерпан. День обновляется в 00:00 UTC.'
+    : next.waiting ? 'Ждём подтверждение просмотра.'
+    : next.retry_after ? 'Следующий просмотр доступен через ' + next.retry_after + ' с.'
+    : 'Посмотри ' + next.views_per_postcard + ' рекламы до конца, чтобы получить открытку.');
+}
+
+function stopTimer() { if (tick) clearTimeout(tick); tick = undefined; }
+async function refresh() {
+  stopTimer();
+  if (!app?.initData) {
+    draw({enabled:false, reason:'telegram'});
+    return;
+  }
+  try {
+    const {result} = await request('/state');
+    let message;
+    if (pending && result.enabled) {
+      if (result.views_today > pending.views) {
+        message = result.postcards_today > pending.cards
+          ? 'Открытка начислена. Можно вернуться в чат и отправить её.'
+          : 'Просмотр засчитан.';
+        pending = undefined;
+      } else if (!result.waiting) {
+        message = 'Подтверждение просмотра не получено.';
+        pending = undefined;
+      }
+    }
+    draw(result, message);
+    if (result.enabled && result.retry_after && !document.hidden) {
+      tick = setTimeout(refresh, result.waiting ? 4000 : Math.min(8000, result.retry_after * 1000));
+    }
+  } catch (error) {
+    watch.disabled = true;
+    status.textContent = error.message || 'Не удалось загрузить баланс.';
+    if (!document.hidden) tick = setTimeout(refresh, 8000);
+  }
+}
+
+function getSDK() {
+  if (window.Adsgram) return Promise.resolve(window.Adsgram);
+  if (!sdk) {
+    sdk = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      const timer = setTimeout(fail, 15000);
+      function fail() {
+        clearTimeout(timer);
+        script.remove();
+        reject(new Error('Реклама не загрузилась. Попробуй чуть позже.'));
+      }
+      script.src = 'https://sad.adsgram.ai/js/sad.min.js';
+      script.referrerPolicy = 'no-referrer';
+      script.onerror = fail;
+      script.onload = () => {
+        if (!window.Adsgram?.init) return fail();
+        clearTimeout(timer);
+        resolve(window.Adsgram);
+      };
+      document.head.appendChild(script);
+    }).catch(error => { sdk = undefined; throw error; });
+  }
+  return sdk;
+}
+
+watch.addEventListener('click', async () => {
+  if (busy || watch.disabled || !state?.enabled) return;
+  busy = true;
+  watch.disabled = true;
+  stopTimer();
+  let message;
+  try {
+    const provider = await getSDK();
+    controller ||= provider.init({blockId:state.block_id, debug:false});
+    if (typeof controller?.show !== 'function') throw new Error('Реклама пока недоступна.');
+    const {result, statusCode} = await request('/start', 'POST');
+    if (statusCode === 201) {
+      pending = {views:result.views_today, cards:result.postcards_today};
+      draw(result, 'Загружаем рекламу…');
+      const view = await controller.show();
+      message = view?.done === false ? 'Просмотр не завершён.' : 'Ждём подтверждение просмотра.';
+    } else {
+      draw(result);
+    }
+  } catch (error) {
+    message = error instanceof Error ? error.message : 'Реклама недоступна или просмотр был прерван.';
+  } finally {
+    busy = false;
+    await refresh();
+    if (message && state?.enabled && pending) status.textContent = message;
+    else if (message && !pending && state?.enabled && !state.retry_after) status.textContent = message;
+  }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopTimer();
+  else if (!busy) void refresh();
+});
+void refresh();
+</script>
+</body>
+</html>

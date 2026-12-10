@@ -47,6 +47,7 @@ from aiogram.webhook.aiohttp_server import (
 )
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.context import FSMContext
+from adsgram_rewards import MoodlyAccessLogger, Rewards, ads_allowed
 
 load_dotenv()
 ADMIN_ID = 5079879936
@@ -668,6 +669,37 @@ def postcard_app_user(init_data: str) -> int:
     return user_id
 
 
+rewards = Rewards(pool=lambda: db_pool, authenticate=postcard_app_user, bot_username=lambda: bot_username)
+
+
+def ad_reward_button(user_id: int):
+    app_url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+    if not app_url or not ads_allowed(user_id):
+        return None
+    return InlineKeyboardButton(
+        text="🎁 Получить открытку бесплатно",
+        web_app=WebAppInfo(url=f"{app_url}/postcards/rewards?from=bot"),
+    )
+
+
+async def insufficient_postcards(callback: CallbackQuery, *, sharing=False):
+    message = "В кошельке нет открыток. Предпросмотр сохранён."
+    if not sharing:
+        message += " После пополнения нажми «Отправить» снова."
+    free = ad_reward_button(callback.from_user.id)
+    if not free or not isinstance(callback.message, Message) or callback.message.chat.type != "private":
+        await callback.answer(message, show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer(
+        message + "\nМожно посмотреть рекламу или купить открытки за Telegram Stars.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [free],
+            [InlineKeyboardButton(text="⭐ Купить открытки", callback_data="postcard_payment_wallet")],
+        ]),
+    )
+
+
 POSTCARD_MAX_PAGES = 6
 POSTCARD_PAGE_BYTES = 3 * 1024 * 1024
 
@@ -829,6 +861,10 @@ async def postcard_sticker_image(request: web.Request):
 
 
 async def postcard_editor(request: web.Request):
+    # Direct Mini App links start without a bot-issued draft. Offer a safe
+    # landing instead of presenting an editor that cannot submit a preview.
+    if not request.query.get("draft"):
+        return await rewards.page(request)
     return web.FileResponse(Path(__file__).with_name("postcards.html"))
 
 
@@ -1018,7 +1054,7 @@ async def create_postcard_share(callback: CallbackQuery, state: FSMContext):
                             owner_id, f"postcard_share:{preview}",
                         )
     except InsufficientPostcards:
-        await callback.answer("В кошельке нет открыток. Предпросмотр сохранён.", show_alert=True)
+        await insufficient_postcards(callback, sharing=True)
         return
     except (TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
         logging.exception("Не удалось подготовить ссылку на открытку")
@@ -1181,11 +1217,7 @@ async def finish_postcard(callback: CallbackQuery, state: FSMContext):
                     data.get("postcard_surface", "#efc9e1"), recipient_id,
                 )
     except InsufficientPostcards:
-        await callback.answer(
-            "В кошельке нет открыток. Предпросмотр сохранён. "
-            "После пополнения нажми «Отправить» снова.",
-            show_alert=True,
-        )
+        await insufficient_postcards(callback)
         return
     except Exception:
         logging.exception("Не удалось подготовить отправку открытки")
@@ -1779,8 +1811,15 @@ WALLET_PAGE_SIZE = 10
 
 @dp.message(lambda message: message.text == "👛 Мой кошелёк")
 async def wallet_handler(message: Message):
-    text, keyboard = await wallet_page(message.from_user.id, 0)
+    text, keyboard = await wallet_page(message.from_user.id, 0, private=message.chat.type == "private")
     await message.answer(text, reply_markup=keyboard)
+
+
+@dp.callback_query(F.data == "postcard_payment_wallet", F.message.chat.type == "private")
+async def open_postcard_payment_wallet(callback: CallbackQuery):
+    await callback.answer()
+    text, keyboard = await wallet_page(callback.from_user.id, 0, private=True)
+    await callback.message.answer(text, reply_markup=keyboard)
 
 
 @dp.callback_query(
@@ -1792,7 +1831,10 @@ async def wallet_page_handler(callback: CallbackQuery):
         await callback.answer("Страница недоступна.", show_alert=True)
         return
 
-    text, keyboard = await wallet_page(callback.from_user.id, int(page_number))
+    text, keyboard = await wallet_page(
+        callback.from_user.id, int(page_number),
+        private=bool(callback.message and callback.message.chat.type == "private"),
+    )
     await callback.message.edit_text(text, reply_markup=keyboard)
     await callback.answer()
 
@@ -1908,7 +1950,7 @@ async def set_postcard_link_access(callback: CallbackQuery):
     await wallet_postcard_links(callback, refresh=True, page=page)
 
 
-async def wallet_page(user_id: int, page: int):
+async def wallet_page(user_id: int, page: int, *, private: bool = False):
     async with db_pool.acquire() as connection:
         wallet = await connection.fetchrow(
             """
@@ -1921,8 +1963,16 @@ async def wallet_page(user_id: int, page: int):
         if not wallet:
             return "Кошелёк не найден. Напиши /start.", None
 
-        transactions = await connection.fetch(
+        ads_history = ""
+        if await connection.fetchval("SELECT to_regclass('moodly_ads.attempts') IS NOT NULL"):
+            ads_history = """
+                UNION ALL
+                SELECT 'postcard', 1, 'ad_reward', NULL, confirmed_at, NULL
+                FROM moodly_ads.attempts
+                WHERE telegram_id = $1 AND postcard_awarded
             """
+        transactions = await connection.fetch(
+            f"""
             SELECT item_type, amount, operation, description, created_at
             FROM (
                 SELECT item_type::text, amount, operation::text, description, created_at,
@@ -1933,6 +1983,7 @@ async def wallet_page(user_id: int, page: int):
                 SELECT item_type, amount, 'admin_grant', NULL, created_at, NULL
                 FROM owner_wallet_grants
                 WHERE telegram_id = $1 AND item_type = 'postcard'
+                {ads_history}
             ) AS history
             ORDER BY created_at DESC, transaction_id DESC NULLS LAST, item_type
             LIMIT $2 OFFSET $3
@@ -1954,6 +2005,7 @@ async def wallet_page(user_id: int, page: int):
         operation_names = {
             "purchase": "Покупка",
             "admin_grant": "Начисление владельцу",
+            "ad_reward": "Награда за рекламу",
             "spend": "Использование",
             "refund": "Возврат"
         }
@@ -2017,6 +2069,9 @@ async def wallet_page(user_id: int, page: int):
         for key, product in STAR_PRODUCTS.items() if key == "postcard"
         for quantity, price in product["prices"].items()
     ]
+    free = ad_reward_button(user_id) if private else None
+    if free:
+        package_buttons.insert(0, [free])
     package_buttons.append([InlineKeyboardButton(
         text="💌 Мои ссылки на открытки", callback_data="wallet_postcard_links",
     )])
@@ -2145,6 +2200,7 @@ async def main():
     app.router.add_get("/postcards/view", shared_postcard_viewer)
     app.router.add_get("/postcards/content", shared_postcard_content)
     app.router.add_post("/postcards", submit_postcard)
+    rewards.register(app)
 
     webhook_handler = SimpleRequestHandler(
         dispatcher=dp,
@@ -2158,7 +2214,7 @@ async def main():
 
     port = int(os.getenv("PORT", "10000"))
 
-    runner = web.AppRunner(app)
+    runner = web.AppRunner(app, access_log_class=MoodlyAccessLogger)
     await runner.setup()
 
     site = web.TCPSite(
